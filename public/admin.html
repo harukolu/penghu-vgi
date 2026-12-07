@@ -2,23 +2,25 @@
 <html lang="zh-Hant-TW">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>澎湖活地名 VGI 調查系統 — 研究管理與製圖主控台（正式版 V1.0）</title>
   <meta
     http-equiv="Content-Security-Policy"
     content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://wmts.nlsc.gov.tw https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://server.arcgisonline.com; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://wmts.nlsc.gov.tw https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://server.arcgisonline.com; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self';"
   />
   <link rel="stylesheet" href="vendor/leaflet.css" />
-  <link rel="stylesheet" href="css/styles.css" />
-  <link rel="stylesheet" href="css/admin.css" />
+  <link rel="stylesheet" href="css/styles.css?v=1.0.3" />
+  <link rel="stylesheet" href="css/admin.css?v=1.0.3" />
 </head>
 <body>
   <!-- 管理端身分驗證閘門（預設顯示，驗證成功後方始開放控制台與資料庫操作） -->
-  <div id="login_gate" class="adm-login-backdrop" role="dialog" aria-modal="true" aria-labelledby="adm_gate_title">
-    <form id="adm_login_form" class="adm-login-card" novalidate>
-      <span class="badge badge-alias" style="margin-bottom:8px;">正式上線版 V1.0｜研究管理端身分驗證</span>
-      <h1 id="adm_gate_title" style="margin:0 0 6px;font-size:19px;font-weight:800;color:var(--navy-900);">澎湖活地名 VGI 研究管理後台</h1>
-      <p id="adm_gate_desc" style="margin:0 0 14px;font-size:12.8px;color:var(--basalt-500);line-height:1.55;">
+  <div id="login_gate" class="login-gate adm-login-backdrop" role="dialog" aria-modal="true" aria-labelledby="adm_gate_title">
+    <form id="adm_login_form" class="login-box adm-login-card" novalidate>
+      <div style="font-size:11.5px;font-weight:700;color:var(--navy-800);font-family:var(--font-mono);margin-bottom:4px;">
+        INDEPENDENT ADMINISTRATION CONSOLE · Production V1.0
+      </div>
+      <h1 id="adm_gate_title" style="margin:0 0 8px;font-size:19px;font-weight:800;color:var(--basalt-900);">澎湖活地名 VGI 研究管理後台</h1>
+      <p id="adm_gate_desc" style="margin:0 0 14px;font-size:13px;color:var(--basalt-700);line-height:1.55;">
         本控制台僅供授權之計畫主持團隊及研究人員登入操作，用以檢核公開前台蒐集之 VGI 待審核資料、微調空間坐標、匯出分項研究報表與產製主題地圖。所有存取皆留存稽核紀錄。
       </p>
 
@@ -37,25 +39,30 @@
 
       <div id="login_err" style="color:var(--status-rejected-fg);font-size:12.5px;font-weight:700;min-height:18px;margin-bottom:10px;"></div>
 
-      <div style="display:flex;gap:8px;align-items:center;justify-content:space-between;">
-        <a href="./index.html" class="btn btn-secondary btn-sm" style="text-decoration:none;">← 返回公開圖台</a>
-        <button type="submit" id="btn_adm_login" class="btn btn-dark">驗證並進入控制台</button>
+      <button type="submit" id="btn_adm_login" class="btn btn-dark btn-block btn-lg">驗證並進入控制台</button>
+      <div style="margin-top:10px;text-align:center;">
+        <a href="./index.html" class="btn btn-secondary btn-sm btn-block" style="text-decoration:none;">← 返回公開受訪前台</a>
       </div>
     </form>
   </div>
 
   <!-- 管理主工作台（未通過驗證前隱藏） -->
   <div id="admin_app" class="adm-shell" style="display:none;">
-    <header class="adm-head">
-      <div>
-        <h1 style="margin:0;font-size:17px;font-weight:800;">澎湖活地名 VGI — 研究管理與製圖主控台</h1>
-        <p style="margin:2px 0 0;font-size:11.8px;opacity:0.86;">
-          正式上線版 V1.0 ｜ 全系統採台灣標準時間 (UTC+8) 紀錄 ｜ 資料審核隔離與分項學術匯出
-        </p>
+    <header class="adm-header">
+      <div class="brand-group">
+        <div class="brand-wordcloud-badge">
+          <span class="wc-row-1">WGS84 · TWD97</span>
+          <span class="wc-row-2">研究管理端</span>
+          <span class="wc-row-3">正式版 V1.0</span>
+        </div>
+        <div class="brand-titles">
+          <h1 id="adm_site_title">澎湖活地名 VGI 調查系統 — 獨立研究管理後台</h1>
+          <p class="brand-subtitle">前台填入後台審核把關、點位拖曳微調、分項 CSV 匯出與學術主題地圖製圖輸出（UTC+8）</p>
+        </div>
       </div>
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex-shrink:0;">
         <span id="adm_sync_pill" class="live-sync-pill"><span class="live-sync-dot"></span><span>已連線正式資料庫</span></span>
-        <span id="adm_user_badge" class="badge badge-alias" style="background:rgba(255,255,255,0.16);color:#ffffff;"></span>
+        <span id="adm_user_badge" class="badge badge-alias"></span>
         <a id="link_open_public" href="./index.html" target="_blank" rel="noopener" class="btn btn-secondary btn-sm" style="text-decoration:none;">開啟公開前台地圖</a>
         <button type="button" id="btn_adm_logout" class="btn btn-danger-outline btn-sm">登出</button>
       </div>
@@ -170,11 +177,11 @@
 
   <script src="vendor/proj4.js"></script>
   <script src="vendor/leaflet.js"></script>
-  <script src="shared/prod-config.js"></script>
+  <script src="shared/prod-config.js?v=1.0.3"></script>
   <script src="shared/penghu-coast.js"></script>
   <script src="shared/nsa-seed.js"></script>
-  <script src="shared/core.js"></script>
-  <script src="shared/map-engine.js"></script>
-  <script src="js/admin-app.js"></script>
+  <script src="shared/core.js?v=1.0.3"></script>
+  <script src="shared/map-engine.js?v=1.0.3"></script>
+  <script src="js/admin-app.js?v=1.0.3"></script>
 </body>
 </html>

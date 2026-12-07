@@ -47,6 +47,7 @@
   const state = {
     panelView: 'home', // 'home' | 'detail' | 'placing' | 'add_place'
     selectedPlaceId: null,
+    detailSubView: 'overview', // 'overview' | 'add_variant' | 'add_note'
     basemap: 'nlsc_emap',
     vizMode: 'points', // 'points' | 'heat' | 'both'
     heatRole: 'all',
@@ -158,16 +159,16 @@
     if (pill) {
       pill.className = 'conn-pill';
       if (mode === 'unconfigured') {
-        pill.classList.add('is-offline');
+        pill.classList.add('is-err');
         pill.textContent = '尚未設定後端連線';
       } else if (st === 'connected') {
-        pill.classList.add('is-online');
+        pill.classList.add('is-ok');
         pill.textContent = mode === 'supabase' ? 'Supabase 即時連線中' : '正式資料庫連線中';
       } else if (st === 'retrying') {
-        pill.classList.add('is-retrying');
+        pill.classList.add('is-warn');
         pill.textContent = '離線暫存重試中';
       } else {
-        pill.classList.add('is-offline');
+        pill.classList.add('is-err');
         pill.textContent = '離線／待連線重送';
       }
     }
@@ -231,6 +232,11 @@
     if (!bar || !titleEl || !subEl || !btnEl) return;
 
     const cnt = state.mySessionSubIds.length;
+    const mFin = $('#btn_mobile_nav_finish');
+    if (mFin) {
+      mFin.classList.toggle('has-items', cnt > 0 && !state.sessionCheckedOut);
+      mFin.textContent = cnt > 0 ? `確認送出 (${cnt})` : '確認送出';
+    }
     if (state.sessionCheckedOut) {
       bar.classList.add('is-confirmed');
       titleEl.textContent = `已完成送出確認（共 ${cnt} 筆填答與變更）`;
@@ -259,6 +265,9 @@
       showStudyBoundary: true
     });
     map = mapCtrl.map;
+    if (map && typeof map.fitBounds === 'function') {
+      map.fitBounds(PENGHU_FULL_LATLNG_BOUNDS, { padding: [16, 16], animate: false });
+    }
 
     clusterGroup = L.markerClusterGroup({
       showCoverageOnHover: false,
@@ -282,11 +291,18 @@
 
     map.on('click', (e) => {
       if (state.panelView === 'placing' || state.panelView === 'add_place') {
-        setDraftCoord(e.latlng.lat, e.latlng.lng, true);
+        setDraftCoord(e.latlng.lat, e.latlng.lng, !isMobilePickerEnv());
       }
     });
 
-    map.on('moveend', () => {
+    map.on('dragstart', () => {
+      if (state.activeTownship) {
+        state.activeTownship = '';
+        renderTownshipBar();
+      }
+    });
+
+    map.on('moveend zoomend', () => {
       if (state.panelView === 'home') {
         updateHomeDirectoryListOnly();
       }
@@ -335,9 +351,9 @@
     const pv = $('#basemap_thumb_preview');
     const lbl = $('#basemap_thumb_label');
     if (pv && lbl) {
-      pv.classList.toggle('is-street-preview', state.basemap === 'osm_muted' || state.basemap === 'nlsc_emap');
-      const meta = mapEng.BASEMAP_META && mapEng.BASEMAP_META[state.basemap];
-      lbl.textContent = meta ? meta.shortLabel : '通用電子圖';
+      const isSat = state.basemap === 'satellite';
+      pv.classList.toggle('is-street-preview', isSat);
+      lbl.textContent = isSat ? '電子地圖' : '衛星影像';
     }
     $$('#basemap_menu .basemap-option').forEach((b) => {
       b.classList.toggle('active', b.dataset.base === state.basemap);
@@ -366,8 +382,9 @@
       });
 
       marker.bindTooltip(esc(labelTxt), {
-        direction: 'right',
-        offset: [9, 0],
+        permanent: true,
+        direction: 'top',
+        offset: [0, -11],
         className: 'zj-label-tooltip'
       });
 
@@ -442,9 +459,53 @@
   }
 
   /* ---------- 新增空間點位放置標記 ---------- */
+  function syncPlacementDock() {
+    const dock = $('#map_place_dock');
+    const vizDock = $('#map_viz_dock');
+    const heading = $('#place_dock_heading');
+    const coordEl = $('#place_dock_coord');
+    const subEl = $('#place_dock_sub');
+    const nextBtn = $('#btn_dock_next');
+    const isPlacing = state.panelView === 'placing';
+
+    if (vizDock) vizDock.style.display = isPlacing ? 'none' : '';
+    if (!dock) return;
+    dock.classList.toggle('visible', isPlacing);
+    if (!isPlacing) return;
+
+    if (state.draftCoord && Coord) {
+      const c = Coord.format(state.draftCoord.lat, state.draftCoord.lon);
+      if (heading) heading.textContent = '已標記新點位位置';
+      if (coordEl) coordEl.textContent = `WGS84 ${c.wgs} ｜ TWD97 ${Math.round(c.a119[0])}, ${Math.round(c.a119[1])}`;
+      if (subEl) subEl.textContent = '可點選／拖曳地圖微調，確認後請點「下一步」填寫名稱';
+      if (nextBtn) nextBtn.disabled = false;
+    } else {
+      if (heading) heading.textContent = '請點選地圖放置新點位';
+      if (coordEl) coordEl.textContent = '尚未定點（點擊地圖或使用目前畫面中心）';
+      if (subEl) subEl.textContent = '定位完成後點「下一步」開啟屬性表單';
+      if (nextBtn) nextBtn.disabled = true;
+    }
+  }
+
+  function openAddPlaceForm() {
+    if (!state.draftCoord) {
+      const c = map ? map.getCenter() : { lat: 23.565, lng: 119.575 };
+      setDraftCoord(c.lat, c.lng, false);
+    }
+    state.panelView = 'add_place';
+    const mapaEl = $('#mapa');
+    if (mapaEl) mapaEl.classList.remove('placing-cursor');
+    syncPlacementDock();
+    setMobileTab('list');
+    renderPanel();
+  }
+
+  function proceedToNewPointForm() {
+    openAddPlaceForm();
+  }
+
   function setDraftCoord(lat, lon, panToForm) {
     state.draftCoord = { lat: Number(lat.toFixed(6)), lon: Number(lon.toFixed(6)) };
-    const c = Coord.format(state.draftCoord.lat, state.draftCoord.lon);
 
     if (placingMarker && map) {
       placingMarker.setLatLng([state.draftCoord.lat, state.draftCoord.lon]);
@@ -465,14 +526,10 @@
       });
     }
 
-    const dockCoord = $('#place_dock_coord');
-    if (dockCoord) {
-      dockCoord.textContent = `已定點：WGS84 ${c.wgs} ｜ TWD97(119°) ${Math.round(c.a119[0])}, ${Math.round(c.a119[1])}`;
-    }
+    syncPlacementDock();
 
     if (panToForm && state.panelView === 'placing') {
-      state.panelView = 'add_place';
-      renderPanel();
+      openAddPlaceForm();
     } else if (state.panelView === 'add_place') {
       syncAddFormCoordReadout();
     }
@@ -484,21 +541,26 @@
     }
     placingMarker = null;
     state.draftCoord = null;
-    const dock = $('#map_place_dock');
-    if (dock) dock.classList.remove('visible');
     const mapaEl = $('#mapa');
     if (mapaEl) mapaEl.classList.remove('placing-cursor');
+    syncPlacementDock();
   }
 
   function enterPlacingMode() {
     requireIdentity(() => {
       state.selectedPlaceId = null;
+      state.detailSubView = 'overview';
       state.panelView = 'placing';
-      const dock = $('#map_place_dock');
-      if (dock) dock.classList.add('visible');
+      state.draftCoord = null;
+      if (placingMarker && map && map.hasLayer(placingMarker)) {
+        map.removeLayer(placingMarker);
+      }
+      placingMarker = null;
       const mapaEl = $('#mapa');
       if (mapaEl) mapaEl.classList.add('placing-cursor');
+      syncPlacementDock();
       setMobileTab('map');
+      if (map) setTimeout(() => map.invalidateSize(), 100);
       renderPanel();
       refreshMapLayers();
     });
@@ -562,9 +624,10 @@
 
   /* ---------- 右側面板視圖渲染 ---------- */
   function selectPlace(placeId, flyToMap) {
-    clearPlacingMarker();
     state.selectedPlaceId = placeId;
+    state.detailSubView = 'overview';
     state.panelView = 'detail';
+    clearPlacingMarker();
     const p = findDisplayPlace(placeId);
     if (p && flyToMap && map) {
       map.flyTo([p.lat, p.lon], Math.max(map.getZoom(), 14), { duration: 0.55 });
@@ -575,9 +638,10 @@
   }
 
   function backToHome() {
-    clearPlacingMarker();
     state.selectedPlaceId = null;
+    state.detailSubView = 'overview';
     state.panelView = 'home';
+    clearPlacingMarker();
     renderPanel();
     refreshMapLayers();
   }
@@ -603,7 +667,7 @@
     });
 
     if (summaryEl) {
-      summaryEl.textContent = `地圖可視範圍內共 ${inBounds.length} 處點位（符合篩選：${filtered.length} 處）`;
+      summaryEl.textContent = `範圍內 ${inBounds.length} 處（顯示 ${filtered.length}）`;
     }
 
     if (!filtered.length) {
@@ -645,7 +709,7 @@
                 ${isMine ? '<span class="badge badge-pending">本次新增</span>' : ''}
               </div>
               <div class="place-card-sub">
-                ${esc(p.township)} · ${esc(p.category)}${aliases ? ` · 別名／俗稱：${esc(aliases)}` : ''}
+                ${esc(p.township)} · ${esc(p.category)}${aliases ? ` · 別名：${esc(aliases)}` : ''}
               </div>
             </div>
             <span class="input-freq-badge">${esc(roleTag)}</span>
@@ -677,7 +741,7 @@
 
         <div data-tour="directory">
           <div class="sidebar-section-head">
-            <h2 class="sidebar-section-title">可視地圖範圍地名目錄</h2>
+            <h2 class="sidebar-section-title">地圖範圍內之地名目錄</h2>
             <span id="dir_bounds_summary" style="font-size:11.5px;color:var(--basalt-500);font-family:var(--font-mono);"></span>
           </div>
           <div class="filter-bar-compact">
@@ -708,7 +772,7 @@
     if (state.panelView === 'placing') {
       body.innerHTML = `
         <div class="detail-top-bar">
-          <button type="button" id="btn_placing_back" class="btn btn-secondary btn-sm">← 返回目錄</button>
+          <button type="button" id="btn_placing_back" class="btn btn-secondary btn-sm">‹ 返回地名目錄</button>
           <span class="badge badge-alias">步驟 1 / 2：空間定點</span>
         </div>
         <div class="placing-guide-box">
@@ -725,12 +789,16 @@
       $('#btn_placing_back').addEventListener('click', backToHome);
       $('#btn_placing_use_center').addEventListener('click', () => {
         const c = map ? map.getCenter() : { lat: 23.565, lng: 119.575 };
-        setDraftCoord(c.lat, c.lng, true);
+        setDraftCoord(c.lat, c.lng, false);
+        openAddPlaceForm();
       });
       $('#btn_placing_manual').addEventListener('click', () => {
-        const c = map ? map.getCenter() : { lat: 23.565, lng: 119.575 };
         state.showManualCoords = true;
-        setDraftCoord(c.lat, c.lng, true);
+        if (!state.draftCoord) {
+          const c = map ? map.getCenter() : { lat: 23.565, lng: 119.575 };
+          setDraftCoord(c.lat, c.lng, false);
+        }
+        openAddPlaceForm();
       });
       return;
     }
@@ -740,15 +808,16 @@
       const c = Coord.format(dc.lat, dc.lon);
       const autoTown = Coord.detectTownship(dc.lat, dc.lon);
       body.innerHTML = `
-        <div class="detail-top-bar">
-          <button type="button" id="btn_add_back" class="btn btn-secondary btn-sm">← 取消返回</button>
-          <span class="badge badge-alias">步驟 2 / 2：填寫新點位資訊</span>
+        <div class="detail-top-bar" style="gap:6px;flex-wrap:wrap;">
+          <button type="button" id="btn_cancel_new_top" class="btn btn-secondary btn-sm">‹ 返回地名總覽</button>
+          ${isMobilePickerEnv() ? '<button type="button" id="btn_mobile_repin" class="btn btn-secondary btn-sm">返回地圖微調點位</button>' : ''}
+          <span class="badge badge-alias">新增空間點位</span>
         </div>
 
         <div class="coord-readout-card">
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <strong>空間座標讀數（可拖曳地圖標記微調）</strong>
-            <button type="button" id="btn_toggle_manual_coord" class="link-inline-btn">${state.showManualCoords ? '收合手動輸入' : '手動輸入雙坐標'}</button>
+            <button type="button" id="btn_toggle_manual_coord" class="link-inline-btn">${state.showManualCoords ? '收合手動輸入' : '手動編輯雙坐標'}</button>
           </div>
           <div id="add_coord_grid" class="coord-grid">
             <span>WGS84 緯度: ${dc.lat.toFixed(6)}</span>
@@ -808,14 +877,29 @@
             </div>
           </div>
           <div class="form-group">
-            <label for="np_intro" class="form-label">地方沿革、口述稱呼或地貌備註（選填）</label>
+            <label for="np_intro" class="form-label">地名源流、口述典故或田野備註（選填）</label>
             <textarea id="np_intro" class="textarea-control" rows="3" placeholder="可簡述當地人如何稱呼此處、地名典故或使用情景…"></textarea>
           </div>
-          <button type="submit" id="btn_submit_new_place" class="btn btn-dark btn-block">加入本次填答並送入待確認清冊</button>
+          <div class="moderation-hint-box">
+            填答說明：按下儲存後即會納入本次個人填答清冊並送往後台管理員審核；所有地名填答完成後，請按「確認送出」完成調查回饋。
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button type="submit" id="btn_submit_new_place" class="btn btn-dark" style="flex:1;">儲存此筆新點位</button>
+            <button type="button" id="btn_cancel_new_bottom" class="btn btn-secondary">取消</button>
+          </div>
         </form>
       `;
 
-      $('#btn_add_back').addEventListener('click', backToHome);
+      $('#btn_cancel_new_top').addEventListener('click', backToHome);
+      $('#btn_cancel_new_bottom').addEventListener('click', backToHome);
+      if ($('#btn_mobile_repin')) {
+        $('#btn_mobile_repin').addEventListener('click', () => {
+          state.panelView = 'placing';
+          syncPlacementDock();
+          setMobileTab('map');
+          if (map) setTimeout(() => map.invalidateSize(), 100);
+        });
+      }
       $('#btn_toggle_manual_coord').addEventListener('click', () => {
         state.showManualCoords = !state.showManualCoords;
         renderPanel();
@@ -924,16 +1008,170 @@
         backToHome();
         return;
       }
+
+      if (state.detailSubView === 'add_variant') {
+        body.innerHTML = `
+          <div class="detail-top-bar">
+            <button type="button" id="btn_subview_back" class="btn btn-secondary btn-sm">‹ 返回點位詳情</button>
+            <span class="badge badge-alias">新增地名變體／俗稱</span>
+          </div>
+          <div class="toponym-entry-card" style="padding-top:4px;">
+            <h2 class="toponym-title" style="font-size:17px;">為「${esc(p.name)}」補充並存別名或地方俗稱</h2>
+            <p style="font-size:12.5px;color:var(--basalt-500);margin:4px 0 0;">歡迎記錄當地漁民、長輩或社群對此空間點位之不同稱呼與口語慣用語。</p>
+          </div>
+          <form id="form_add_variant" style="margin-top:12px;">
+            <div class="form-group">
+              <label for="sv_var_kind" class="form-label">名實性質</label>
+              <select id="sv_var_kind" class="select-control">
+                <option value="地方俗稱">地方俗稱（口語慣稱／在地別稱）</option>
+                <option value="別名">並存別名（文獻別稱／舊稱）</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="sv_var_name" class="form-label">地名變體或俗稱內容 *</label>
+              <input id="sv_var_name" class="input-control" placeholder="例如：內垵北港、菜宅邊" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label">您對此稱呼之使用情形</label>
+              <div class="radio-inline-group">
+                <label class="radio-label"><input type="radio" name="sv_var_usage" value="active" checked /><span>平常會使用或主動提及</span></label>
+                <label class="radio-label"><input type="radio" name="sv_var_usage" value="passive" /><span>聽過但較少使用</span></label>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="sv_var_note" class="form-label">語境說明、世代差異或口述來源（選填）</label>
+              <textarea id="sv_var_note" class="textarea-control" rows="3" placeholder="例如：長輩或討海人習慣這樣稱呼…"></textarea>
+            </div>
+            <div class="moderation-hint-box">
+              提交後將先行保留於後台待審核佇列，並即時累計至您本次填答紀錄清冊。
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button type="submit" id="btn_submit_variant" class="btn btn-dark" style="flex:1;">儲存並計入本次清冊</button>
+              <button type="button" id="btn_cancel_subview" class="btn btn-secondary">取消</button>
+            </div>
+          </form>
+        `;
+        const goOverview = () => { state.detailSubView = 'overview'; renderPanel(); };
+        $('#btn_subview_back').addEventListener('click', goOverview);
+        $('#btn_cancel_subview').addEventListener('click', goOverview);
+        enhanceMobileSelects(body);
+        $('#form_add_variant').addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          if (checkHoneypotTriggered()) return;
+          const kind = $('#sv_var_kind').value;
+          const aliasName = ($('#sv_var_name').value || '').trim();
+          const note = ($('#sv_var_note').value || '').trim();
+          const usage = $('input[name="sv_var_usage"]:checked')?.value || 'active';
+          if (!aliasName) { showToast('請輸入要補充的地名別名或俗稱', 'warn'); return; }
+          const btn = $('#btn_submit_variant');
+          btn.disabled = true;
+          try {
+            const sub = await ProdStore.submitForReview(
+              'alias',
+              { name: aliasName, aliasName, targetName: p.name, kind, usage, cognition: usage, note },
+              sessionProfile,
+              p.id,
+              clientSessionId,
+              getHpValue()
+            );
+            if (!sub || !sub.synced) {
+              showToast((sub && sub.error) || '送出失敗，請檢查連線後再試。', 'warn');
+              return;
+            }
+            state.mySessionSubIds.push(sub.id);
+            state.mySessionSubsMap.set(sub.id, sub);
+            state.sessionCheckedOut = false;
+            updateSessionSubmitBar();
+            showToast(`已成功補充「${aliasName}」並計入本次填答清冊`, 'success');
+            goOverview();
+          } finally {
+            btn.disabled = false;
+          }
+        });
+        return;
+      }
+
+      if (state.detailSubView === 'add_note') {
+        body.innerHTML = `
+          <div class="detail-top-bar">
+            <button type="button" id="btn_subview_back" class="btn btn-secondary btn-sm">‹ 返回點位詳情</button>
+            <span class="badge badge-alias">新增地名源流與田野備註</span>
+          </div>
+          <div class="toponym-entry-card" style="padding-top:4px;">
+            <h2 class="toponym-title" style="font-size:17px;">為「${esc(p.name)}」補充地名源流與田野備註</h2>
+            <p style="font-size:12.5px;color:var(--basalt-500);margin:4px 0 0;">歡迎記載地名命名由來、自然地景演變、地方記憶或訪談摘要。</p>
+          </div>
+          <form id="form_add_note" style="margin-top:12px;">
+            <div class="form-group">
+              <label for="sv_note_text" class="form-label">地名源流、口述典故或田野考察內容 *</label>
+              <textarea id="sv_note_text" class="textarea-control" rows="4" placeholder="請描述此地名之由來、空間界線認知或地方文化典故…" required></textarea>
+            </div>
+            <div class="moderation-hint-box">
+              提交後將先行保留於後台待審核佇列，並即時累計至您本次填答紀錄清冊。
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button type="submit" id="btn_submit_note" class="btn btn-dark" style="flex:1;">儲存備註並計入清冊</button>
+              <button type="button" id="btn_cancel_subview" class="btn btn-secondary">取消</button>
+            </div>
+          </form>
+        `;
+        const goOverview = () => { state.detailSubView = 'overview'; renderPanel(); };
+        $('#btn_subview_back').addEventListener('click', goOverview);
+        $('#btn_cancel_subview').addEventListener('click', goOverview);
+        $('#form_add_note').addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          if (checkHoneypotTriggered()) return;
+          const noteTxt = ($('#sv_note_text').value || '').trim();
+          if (!noteTxt) { showToast('請輸入地名源流或田野備註內容', 'warn'); return; }
+          const btn = $('#btn_submit_note');
+          btn.disabled = true;
+          try {
+            const sub = await ProdStore.submitForReview(
+              'note',
+              { targetName: p.name, note: noteTxt, kind: '田野備註' },
+              sessionProfile,
+              p.id,
+              clientSessionId,
+              getHpValue()
+            );
+            if (!sub || !sub.synced) {
+              showToast((sub && sub.error) || '送出失敗，請檢查連線後再試。', 'warn');
+              return;
+            }
+            state.mySessionSubIds.push(sub.id);
+            state.mySessionSubsMap.set(sub.id, sub);
+            state.sessionCheckedOut = false;
+            updateSessionSubmitBar();
+            showToast('已記錄田野備註並計入本次填答清冊', 'success');
+            goOverview();
+          } finally {
+            btn.disabled = false;
+          }
+        });
+        return;
+      }
+
       normalizePlaceCognition(p);
       const pk = p.knowledge || { active: 0, passive: 0, unknown: 0 };
       const c = Coord.format(p.lat, p.lon);
+      const roles = getRolesMap();
+      const roleCounts = p.counts || {};
       const mainVoteKey = `${p.id}:main`;
       const myMainVote = state.myCognitionVotes[mainVoteKey]?.level || '';
 
+      const myPendingSubs = Array.from(state.mySessionSubsMap.values()).filter(
+        (s) => s && s.placeId === p.id && s.status !== 'rejected' && s.status !== 'approved'
+      );
+      const myPendingAliases = myPendingSubs.filter(
+        (s) => s.type === 'alias' && !(p.aliases || []).some((a) => a.name === (s.data && (s.data.name || s.data.aliasName)))
+      );
+      const myPendingNotes = myPendingSubs.filter((s) => s.type === 'note');
+      const approvedNotes = Array.isArray(p.notes) ? p.notes : [];
+
       body.innerHTML = `
         <div class="detail-top-bar">
-          <button type="button" id="btn_detail_back" class="btn btn-secondary btn-sm">← 返回範圍目錄</button>
-          <span style="font-size:11.5px;color:var(--basalt-500);font-family:var(--font-mono);">累計填答 ${ProdStore.totalCount(p)} 筆</span>
+          <button type="button" id="btn_detail_back" class="btn btn-secondary btn-sm">‹ 返回地名總覽</button>
+          <span class="input-freq-badge">累計 ${ProdStore.totalCount(p)} 筆</span>
         </div>
 
         <div class="detail-meta-strip">
@@ -943,15 +1181,14 @@
           ${p.isSessionDraft ? '<span class="badge badge-pending">本次新登記點位</span>' : ''}
         </div>
 
-        <!-- 主要地名與認知度直選卡 -->
         <div class="toponym-entry-card">
           <div class="toponym-heading-row">
             <h2 class="toponym-title">${esc(p.name)}</h2>
-            <span class="badge badge-approved">主要標準名稱</span>
+            <span class="badge badge-approved">${p.isSessionDraft ? '群眾新增點位' : '澎管處標準景點名稱'}</span>
           </div>
           <div class="cogn-vote-block">
             <div class="cogn-header-row">
-              <strong>您對此名稱的實際使用與認知程度（請點選）：</strong>
+              <strong>對此稱呼之地名認知度填答（請點選）：</strong>
               <span class="cogn-stat-summary">慣用 ${pk.active || 0} ／ 曾聞 ${pk.passive || 0} ／ 未聞 ${pk.unknown || 0}</span>
             </div>
             <div class="cogn-btn-group">
@@ -961,7 +1198,7 @@
                 const selCls = isMine ? `is-${cl.key}` : '';
                 return `
                   <button type="button" class="cogn-btn ${selCls}" data-vote-target="main" data-vote-id="${esc(p.id)}" data-vote-name="${esc(p.name)}" data-vote-lvl="${esc(cl.key)}">
-                    <span>${esc(cl.shortLabel)}</span>
+                    <span>${esc(cl.label)}</span>
                     <span class="cogn-num">${displayNum}</span>
                   </button>
                 `;
@@ -971,14 +1208,12 @@
           </div>
         </div>
 
-        <!-- 別名與地方俗稱列表（各名稱獨立認知度填答） -->
         <div style="margin-top:10px;">
           <div class="sidebar-section-head">
-            <h3 class="sidebar-section-title">別名與地方俗稱（${(p.aliases || []).length} 筆）</h3>
-            <button type="button" id="btn_show_add_alias" class="btn btn-secondary btn-sm">＋ 補充別名／俗稱</button>
+            <h3 class="sidebar-section-title">並存別名與地方俗稱（${(p.aliases || []).length + myPendingAliases.length} 筆）</h3>
           </div>
           ${
-            (p.aliases || []).length
+            (p.aliases || []).length || myPendingAliases.length
               ? (p.aliases || [])
                   .map((a) => {
                     const ak = a.knowledge || { active: a.endorsements || 0, passive: 0, unknown: 0 };
@@ -993,7 +1228,7 @@
                         ${a.note ? `<p class="bullet-note">${esc(a.note)}</p>` : ''}
                         <div class="cogn-vote-block">
                           <div class="cogn-header-row">
-                            <span>對此名稱之認知程度：</span>
+                            <span>對此稱呼之地名認知度填答：</span>
                             <span class="cogn-stat-summary">慣用 ${ak.active || 0} ／ 曾聞 ${ak.passive || 0} ／ 未聞 ${ak.unknown || 0}</span>
                           </div>
                           <div class="cogn-btn-group">
@@ -1003,7 +1238,7 @@
                               const selCls = isMine ? `is-${cl.key}` : '';
                               return `
                                 <button type="button" class="cogn-btn ${selCls}" data-vote-target="alias" data-vote-id="${esc(a.id || a.name)}" data-vote-name="${esc(a.name)}" data-vote-lvl="${esc(cl.key)}">
-                                  <span>${esc(cl.shortLabel)}</span>
+                                  <span>${esc(cl.label)}</span>
                                   <span class="cogn-num">${displayNum}</span>
                                 </button>
                               `;
@@ -1014,58 +1249,79 @@
                       </div>
                     `;
                   })
+                  .join('') +
+                myPendingAliases
+                  .map((s) => {
+                    const d = s.data || {};
+                    const aNm = d.name || d.aliasName || '';
+                    return `
+                      <div class="toponym-entry-card" style="background:var(--navy-50);border-color:var(--navy-100);padding:10px 12px;border-radius:var(--radius-sm);margin-top:6px;">
+                        <div class="toponym-heading-row">
+                          <strong style="font-size:15.5px;color:var(--basalt-900);">${esc(aNm)}</strong>
+                          <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
+                            <span class="badge badge-pending">本次填答（待審核）</span>
+                            <span class="badge ${d.kind === '別名' ? 'badge-alias' : 'badge-approved'}">${esc(d.kind || '地方俗稱')}</span>
+                          </div>
+                        </div>
+                        ${d.note ? `<p class="bullet-note">${esc(d.note)}</p>` : ''}
+                      </div>
+                    `;
+                  })
                   .join('')
-              : '<div style="padding:10px 12px;font-size:12.5px;color:var(--basalt-500);background:var(--sand-50);border-radius:var(--radius-sm);">目前尚無別名或地方俗稱紀錄，歡迎點擊右上方補充在地稱呼。</div>'
+              : '<div style="padding:10px 12px;font-size:12.5px;color:var(--basalt-500);background:var(--sand-50);border-radius:var(--radius-sm);">目前尚無別名或地方俗稱紀錄，歡迎點擊下方按鈕補充在地稱呼。</div>'
           }
         </div>
 
-        <!-- 線上補充別名／田野備註摺疊表單區 -->
-        <div id="inline_alias_form_wrap" style="display:none;margin-top:12px;padding:12px;background:var(--sand-50);border:1px solid var(--basalt-300);border-radius:var(--radius-md);">
-          <h4 style="margin:0 0 8px;font-size:13.5px;color:var(--navy-800);">補充此地點之地名變體／地方俗稱或田野備註</h4>
-          <div class="form-row-2">
-            <div class="form-group">
-              <label for="al_kind" class="form-label" style="font-size:12px;">名實性質</label>
-              <select id="al_kind" class="select-control select-sm">
-                <option value="地方俗稱">地方俗稱（口語慣稱）</option>
-                <option value="別名">並存別名／舊稱</option>
-                <option value="田野備註">僅補充田野口述備註</option>
-              </select>
-            </div>
-            <div class="form-group">
-              <label for="al_name" class="form-label" style="font-size:12px;">名稱內容 *</label>
-              <input id="al_name" class="input-control input-sm" placeholder="輸入俗稱或別名…" />
-            </div>
+        ${
+          p.intro
+            ? `<div class="nsa-intro-card"><strong>交通部觀光署澎湖國家風景區管理處景點說明：</strong><br />${esc(p.intro)}</div>`
+            : ''
+        }
+
+        <div style="margin-top:12px;">
+          <div class="sidebar-section-head">
+            <h3 class="sidebar-section-title">地名源流與田野備註（${approvedNotes.length + myPendingNotes.length} 筆）</h3>
           </div>
-          <div class="form-group">
-            <label for="al_note" class="form-label" style="font-size:12px;">口述出處、世代差異或使用語境（選填）</label>
-            <textarea id="al_note" class="textarea-control" rows="2" placeholder="例如：老一輩漁民多稱之為…"></textarea>
-          </div>
-          <div style="display:flex;gap:8px;justify-content:flex-end;">
-            <button type="button" id="btn_cancel_alias" class="btn btn-secondary btn-sm">取消</button>
-            <button type="button" id="btn_submit_alias" class="btn btn-dark btn-sm">送出補充條目</button>
-          </div>
+          ${
+            approvedNotes.length || myPendingNotes.length
+              ? approvedNotes
+                  .map((n) => `<p class="bullet-note">${esc(typeof n === 'string' ? n : (n && (n.note || n.text)) || '')}</p>`)
+                  .join('') +
+                myPendingNotes
+                  .map((s) => `
+                    <div class="nsa-intro-card" style="margin:6px 0 0;background:var(--navy-50);border-color:var(--navy-100);">
+                      <span class="badge badge-pending" style="margin-bottom:4px;">本次填答（待審核備註）</span><br />
+                      ${esc((s.data && s.data.note) || '')}
+                    </div>
+                  `)
+                  .join('')
+              : '<div style="padding:9px 11px;font-size:12.5px;color:var(--basalt-500);background:var(--sand-50);border-radius:var(--radius-sm);">尚無田野源流補充紀要，歡迎下方新增。</div>'
+          }
         </div>
 
-        <!-- 空間位置雙座標讀數 -->
         <div class="coord-readout-card" style="margin-top:14px;">
           <div style="display:flex;justify-content:space-between;align-items:center;">
-            <strong>空間定位座標</strong>
+            <strong>空間座標與填答身分別統計</strong>
             <button type="button" id="btn_copy_coord" class="link-inline-btn">複製雙坐標</button>
           </div>
           <div class="coord-grid">
             <span>WGS84: ${c.wgs}</span>
             <span>TWD97 119°: ${Math.round(c.a119[0])}, ${Math.round(c.a119[1])}</span>
           </div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;padding-top:8px;border-top:1px dashed var(--basalt-200);">
+            ${['resident', 'tourist', 'scholar', 'other']
+              .map((rk) => {
+                const rm = roles[rk] || { shortLabel: rk };
+                const cnt = Number(roleCounts[rk] || 0);
+                return `<span class="badge badge-role-${esc(rk)}">${esc(rm.shortLabel || rm.label || rk)} ${cnt} 筆</span>`;
+              })
+              .join('')}
+          </div>
         </div>
 
-        ${
-          p.intro
-            ? `<div class="nsa-intro-card"><strong>地方背景與景點介紹：</strong><br />${esc(p.intro)}</div>`
-            : ''
-        }
-
         <div class="detail-action-stack">
-          <button type="button" id="btn_detail_add_note" class="btn btn-secondary btn-block">＋ 補充地方口述典故或田野備註</button>
+          <button type="button" id="btn_detail_add_variant" class="btn btn-dark btn-block">＋ 新增地名變體／地方俗稱</button>
+          <button type="button" id="btn_detail_add_note" class="btn btn-secondary btn-block">＋ 新增地名源流與田野備註</button>
         </div>
       `;
 
@@ -1079,61 +1335,17 @@
         }
       });
 
-      const openAliasForm = (defaultKind) => {
+      $('#btn_detail_add_variant').addEventListener('click', () => {
         requireIdentity(() => {
-          const w = $('#inline_alias_form_wrap');
-          if (!w) return;
-          w.style.display = 'block';
-          if (defaultKind && $('#al_kind')) $('#al_kind').value = defaultKind;
-          enhanceMobileSelects(w);
-        });
-      };
-
-      $('#btn_show_add_alias').addEventListener('click', () => openAliasForm('地方俗稱'));
-      $('#btn_detail_add_note').addEventListener('click', () => openAliasForm('田野備註'));
-      $('#btn_cancel_alias').addEventListener('click', () => {
-        $('#inline_alias_form_wrap').style.display = 'none';
-      });
-
-      $('#btn_submit_alias').addEventListener('click', async () => {
-        if (checkHoneypotTriggered()) return;
-        const kind = $('#al_kind').value;
-        const aliasName = ($('#al_name').value || '').trim();
-        const note = ($('#al_note').value || '').trim();
-        if (!aliasName && kind !== '田野備註') {
-          showToast('請輸入要補充的地名別名或俗稱', 'warn');
-          return;
-        }
-        const effectiveName = aliasName || `${p.name}（田野備註）`;
-        const btn = $('#btn_submit_alias');
-        btn.disabled = true;
-        try {
-          const subType = kind === '田野備註' ? 'note' : 'alias';
-          const subData = subType === 'note'
-            ? { targetName: p.name, note: note || effectiveName, kind }
-            : { name: effectiveName, aliasName: effectiveName, targetName: p.name, kind, usage: 'active', cognition: 'active', note };
-          const sub = await ProdStore.submitForReview(
-            subType,
-            subData,
-            sessionProfile,
-            p.id,
-            clientSessionId,
-            getHpValue()
-          );
-          if (!sub || !sub.synced) {
-            showToast((sub && sub.error) || '送出失敗，請檢查連線後再試。', 'warn');
-            return;
-          }
-          state.mySessionSubIds.push(sub.id);
-          state.mySessionSubsMap.set(sub.id, sub);
-          state.sessionCheckedOut = false;
-          updateSessionSubmitBar();
-          $('#inline_alias_form_wrap').style.display = 'none';
-          showToast(`已成功補充「${effectiveName}」並計入本次填答清冊`, 'success');
+          state.detailSubView = 'add_variant';
           renderPanel();
-        } finally {
-          btn.disabled = false;
-        }
+        });
+      });
+      $('#btn_detail_add_note').addEventListener('click', () => {
+        requireIdentity(() => {
+          state.detailSubView = 'add_note';
+          renderPanel();
+        });
       });
 
       $$('.cogn-btn', body).forEach((btn) => {
@@ -1224,50 +1436,136 @@
   /* ---------- 身分別問卷視窗 ---------- */
   function openIdentityModal() {
     const modal = $('#identity_modal');
-    if (!modal) return;
+    const bodyEl = $('#identity_modal_body');
+    if (!modal || !bodyEl) return;
+    const cfg = ProdStore.config || DEFAULT_SITE_CONFIG;
     const roles = getRolesMap();
 
     let selectedRole = sessionProfile ? sessionProfile.role : '';
     let selectedFam = sessionProfile ? String(sessionProfile.familiarity || '') : '';
+    const savedLangs = sessionProfile && sessionProfile.lang
+      ? String(sessionProfile.lang).split(/[、,]+/).map((s) => s.trim()).filter(Boolean)
+      : ['華語（國語）'];
 
-    const ageEl = $('#sv_age_range');
-    if (ageEl) {
-      ageEl.innerHTML = '<option value="">請選擇…</option>' +
-        AGE_RANGES.map((a) => `<option value="${esc(a)}">${esc(a)}</option>`).join('');
-      if (sessionProfile && sessionProfile.ageRange) ageEl.value = sessionProfile.ageRange;
-    }
+    const langOpts = [
+      '華語（國語）',
+      '澎湖腔臺灣閩南語（海口腔／內垵腔等）',
+      '臺灣閩南語（其他腔調）',
+      '英語／其他外語'
+    ];
+    const genderOpts = ['女性', '男性', '其他／多元性別', '不願透露'];
+    const eduOpts = ['高中職以下', '專科／大學', '碩士', '博士'];
+    const regionOpts = ['澎湖縣（本島／離島）', '臺灣本島北中南東', '金門／馬祖', '海外／外籍'];
+    const famBtns = [
+      { v: '1', label: '1 極不熟悉' },
+      { v: '2', label: '2 略知一二' },
+      { v: '3', label: '3 普通' },
+      { v: '4', label: '4 相當熟悉' },
+      { v: '5', label: '5 非常熟悉' }
+    ];
 
-    if (sessionProfile) {
-      if ($('#sv_gender')) $('#sv_gender').value = sessionProfile.gender || '';
-      if ($('#sv_edu')) $('#sv_edu').value = sessionProfile.edu || '';
-      if ($('#sv_region')) $('#sv_region').value = sessionProfile.region || '';
-      if ($('#sv_consent')) $('#sv_consent').checked = Boolean(sessionProfile.consent);
-    }
+    bodyEl.innerHTML = `
+      <p id="ui_survey_intro" style="font-size:13px;color:var(--basalt-700);line-height:1.65;margin:0 0 14px;">
+        ${esc(cfg.surveyIntroText || DEFAULT_SITE_CONFIG.surveyIntroText)}
+      </p>
 
-    $('#role_grid').innerHTML = Object.entries(roles)
-      .map(([k, r]) => `
-        <div class="role-option-card ${selectedRole === k ? 'selected' : ''}" data-role="${esc(k)}">
-          <div class="role-option-title">${esc(r.label)}</div>
-          <div class="role-option-desc">${esc(r.desc)}</div>
+      <div class="form-group">
+        <label class="form-label">一、填答者身分別 *（必選）</label>
+        <div id="role_grid" class="role-grid">
+          ${Object.entries(roles)
+            .map(([k, r]) => `
+              <div class="role-option-card ${selectedRole === k ? 'selected' : ''}" data-role="${esc(k)}">
+                <div class="role-option-title">${esc(r.label)}</div>
+                <div class="role-option-desc">${esc(r.desc)}</div>
+              </div>
+            `)
+            .join('')}
         </div>
-      `)
-      .join('');
+      </div>
+
+      <div id="role_subfields_wrap" style="margin-bottom:14px;padding:11px 13px;background:var(--sand-50);border:1px solid var(--basalt-200);border-radius:var(--radius-sm);"></div>
+
+      <div class="form-group" style="margin-bottom:10px;">
+        <label class="form-label" style="margin-bottom:10px;">二、受訪者基本人口統計變項 *</label>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="sv_age_range" class="form-label" style="font-size:12.5px;">1. 年齡區間 *</label>
+            <select id="sv_age_range" class="select-control">
+              <option value="">請選擇…</option>
+              ${AGE_RANGES.map((a) => `<option value="${esc(a)}" ${sessionProfile?.ageRange === a ? 'selected' : ''}>${esc(a)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="sv_gender" class="form-label" style="font-size:12.5px;">2. 生理／認同性別 *</label>
+            <select id="sv_gender" class="select-control">
+              <option value="">請選擇…</option>
+              ${genderOpts.map((g) => `<option value="${esc(g)}" ${sessionProfile?.gender === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="sv_edu" class="form-label" style="font-size:12.5px;">3. 最高教育程度 *</label>
+            <select id="sv_edu" class="select-control">
+              <option value="">請選擇…</option>
+              ${eduOpts.map((ed) => `<option value="${esc(ed)}" ${sessionProfile?.edu === ed ? 'selected' : ''}>${esc(ed)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="sv_region" class="form-label" style="font-size:12.5px;">4. 目前主要常住地區 *</label>
+            <select id="sv_region" class="select-control">
+              <option value="">請選擇…</option>
+              ${regionOpts.map((rg) => `<option value="${esc(rg)}" ${sessionProfile?.region === rg ? 'selected' : ''}>${esc(rg)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" style="font-size:12.5px;">5. 平日接觸或使用語言（可複選）</label>
+          <div class="radio-inline-group">
+            ${langOpts.map((lg) => `
+              <label class="radio-label"><input type="checkbox" name="sv_lang" value="${esc(lg)}" ${savedLangs.includes(lg) ? 'checked' : ''} /><span>${esc(lg)}</span></label>
+            `).join('')}
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom:6px;">
+          <label class="form-label" style="font-size:12.5px;">6. 對澎湖群島傳統地名與歷史聚落之熟悉程度 *</label>
+          <div id="likert_fam" class="likert-row">
+            ${famBtns.map((fb) => `
+              <button type="button" class="likert-btn ${selectedFam === fb.v ? 'selected' : ''}" data-fam="${esc(fb.v)}">${esc(fb.label)}</button>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+
+      <div style="padding:10px 12px;background:var(--navy-50);border:1px solid var(--navy-100);border-radius:var(--radius-sm);">
+        <label class="radio-label" style="align-items:flex-start;line-height:1.55;">
+          <input type="checkbox" id="sv_consent" style="margin-top:3px;" ${sessionProfile?.consent ? 'checked' : ''} />
+          <span>
+            <span id="ui_survey_consent">${esc(cfg.surveyConsentText || DEFAULT_SITE_CONFIG.surveyConsentText)}</span>
+            <button type="button" id="btn_id_open_privacy" class="link-inline-btn" style="margin-left:4px;">檢視完整隱私權與研究倫理聲明</button>
+          </span>
+        </label>
+      </div>
+    `;
 
     const renderRoleSpecific = () => {
-      const box = $('#role_specific_fields');
+      const box = $('#role_subfields_wrap');
       if (!box) return;
       if (selectedRole === 'resident') {
         box.innerHTML = `
           <div class="form-row-2">
-            <div class="form-group">
-              <label for="rv_town" class="form-label">設籍／主要居住鄉市 *</label>
+            <div class="form-group" style="margin-bottom:0;">
+              <label for="rv_town" class="form-label" style="font-size:12.5px;">設籍／主要居住鄉市 *</label>
               <select id="rv_town" class="select-control">
                 <option value="">請選擇…</option>
                 ${TOWNSHIPS.map((t) => `<option value="${esc(t)}" ${sessionProfile?.township === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
               </select>
             </div>
-            <div class="form-group">
-              <label for="rv_years" class="form-label">居住澎湖年資 *</label>
+            <div class="form-group" style="margin-bottom:0;">
+              <label for="rv_years" class="form-label" style="font-size:12.5px;">居住澎湖年資 *</label>
               <select id="rv_years" class="select-control">
                 <option value="">請選擇…</option>
                 ${['5 年以下', '5–15 年', '16–30 年', '30 年以上（世居）'].map((y) => `<option value="${esc(y)}" ${sessionProfile?.yearsRange === y ? 'selected' : ''}>${esc(y)}</option>`).join('')}
@@ -1277,8 +1575,8 @@
         `;
       } else if (selectedRole === 'tourist') {
         box.innerHTML = `
-          <div class="form-group">
-            <label for="tv_visits" class="form-label">累計造訪澎湖次數 *</label>
+          <div class="form-group" style="margin-bottom:0;">
+            <label for="tv_visits" class="form-label" style="font-size:12.5px;">累計造訪澎湖次數 *</label>
             <select id="tv_visits" class="select-control">
               <option value="">請選擇…</option>
               ${['初次造訪（第 1 次）', '第 2–3 次', '4 次以上（深度重遊）'].map((v) => `<option value="${esc(v)}" ${sessionProfile?.visits === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}
@@ -1288,118 +1586,126 @@
       } else if (selectedRole === 'scholar') {
         box.innerHTML = `
           <div class="form-row-2">
-            <div class="form-group">
-              <label for="sc_org" class="form-label">所屬學術／研究機構 *</label>
+            <div class="form-group" style="margin-bottom:0;">
+              <label for="sc_org" class="form-label" style="font-size:12.5px;">所屬學術／研究機構 *</label>
               <input id="sc_org" class="input-control" value="${esc(sessionProfile?.org || '')}" placeholder="例如：國立臺灣師範大學地理系" />
             </div>
-            <div class="form-group">
-              <label for="sc_field" class="form-label">研究專長領域 *</label>
+            <div class="form-group" style="margin-bottom:0;">
+              <label for="sc_field" class="form-label" style="font-size:12.5px;">研究專長領域 *</label>
               <input id="sc_field" class="input-control" value="${esc(sessionProfile?.field || '')}" placeholder="例如：歷史地理、地名學" />
             </div>
           </div>
         `;
       } else if (selectedRole === 'other') {
         box.innerHTML = `
-          <div class="form-group">
-            <label for="ot_desc" class="form-label">身分與澎湖關聯說明 *</label>
+          <div class="form-group" style="margin-bottom:0;">
+            <label for="ot_desc" class="form-label" style="font-size:12.5px;">身分與澎湖關聯說明 *</label>
             <input id="ot_desc" class="input-control" value="${esc(sessionProfile?.desc || '')}" placeholder="例如：旅外澎湖鄉親、文史導覽員" />
           </div>
         `;
       } else {
-        box.innerHTML = '';
+        box.innerHTML = '<div style="font-size:12.5px;color:var(--basalt-500);">請先點選上方「填答者身分別」卡片，系統將展開對應補充題項。</div>';
       }
       enhanceMobileSelects(box);
     };
 
     renderRoleSpecific();
 
-    $$('#role_grid .role-option-card').forEach((c) => {
+    $$('#role_grid .role-option-card', bodyEl).forEach((c) => {
       c.addEventListener('click', () => {
         selectedRole = c.dataset.role;
-        $$('#role_grid .role-option-card').forEach((x) => x.classList.toggle('selected', x === c));
+        $$('#role_grid .role-option-card', bodyEl).forEach((x) => x.classList.toggle('selected', x === c));
         renderRoleSpecific();
       });
     });
 
-    $$('#likert_fam .likert-btn').forEach((b) => {
-      b.classList.toggle('selected', b.dataset.fam === selectedFam);
+    $$('#likert_fam .likert-btn', bodyEl).forEach((b) => {
       b.addEventListener('click', () => {
         selectedFam = b.dataset.fam;
-        $$('#likert_fam .likert-btn').forEach((x) => x.classList.toggle('selected', x === b));
+        $$('#likert_fam .likert-btn', bodyEl).forEach((x) => x.classList.toggle('selected', x === b));
       });
     });
 
-    $('#identity_form_err').textContent = '';
+    if ($('#btn_id_open_privacy')) {
+      $('#btn_id_open_privacy').addEventListener('click', openPrivacyModal);
+    }
+
+    if ($('#identity_form_err')) $('#identity_form_err').textContent = '';
     enhanceMobileSelects(modal);
     modal.classList.add('open');
 
-    $('#btn_submit_identity').onclick = async () => {
-      if (checkHoneypotTriggered()) return;
-      const val = (id) => ($('#' + id)?.value || '').trim();
-      const errEl = $('#identity_form_err');
+    if ($('#btn_submit_identity')) {
+      $('#btn_submit_identity').onclick = async () => {
+        if (checkHoneypotTriggered()) return;
+        const val = (id) => ($('#' + id)?.value || '').trim();
+        const errEl = $('#identity_form_err');
+        if (errEl) errEl.textContent = '';
 
-      if (!selectedRole) { errEl.textContent = '請選擇「填答者身分別」。'; return; }
-      if (selectedRole === 'resident' && (!val('rv_town') || !val('rv_years'))) {
-        errEl.textContent = '請填寫設籍／居住鄉市與居住澎湖年資。'; return;
-      }
-      if (selectedRole === 'tourist' && !val('tv_visits')) {
-        errEl.textContent = '請選擇累計造訪澎湖次數。'; return;
-      }
-      if (selectedRole === 'scholar' && (!val('sc_org') || !val('sc_field'))) {
-        errEl.textContent = '請填寫所屬學術機構與研究專長領域。'; return;
-      }
-      if (selectedRole === 'other' && !val('ot_desc')) {
-        errEl.textContent = '請填寫身分與澎湖關聯說明。'; return;
-      }
-      if (!val('sv_age_range') || !val('sv_gender') || !val('sv_edu') || !val('sv_region')) {
-        errEl.textContent = '請完整填寫年齡區間、性別、最高教育程度與常住地區。'; return;
-      }
-      if (!selectedFam) { errEl.textContent = '請點選澎湖地名熟悉程度量表（1 至 5）。'; return; }
-      if (!$('#sv_consent').checked) { errEl.textContent = '請勾選研究倫理與知情同意聲明。'; return; }
-
-      const btn = $('#btn_submit_identity');
-      btn.disabled = true;
-      try {
-        const nextProfile = {
-          id: (sessionProfile && sessionProfile.id) || uid('resp'),
-          role: selectedRole,
-          age: val('sv_age_range'),
-          ageRange: val('sv_age_range'),
-          gender: val('sv_gender'),
-          edu: val('sv_edu'),
-          region: val('sv_region'),
-          lang: $$('input[name="sv_lang"]:checked').map((x) => x.value).join('、') || '華語（國語）',
-          familiarity: selectedFam,
-          township: val('rv_town'),
-          yearsRange: val('rv_years'),
-          visits: val('tv_visits'),
-          org: val('sc_org'),
-          field: val('sc_field'),
-          desc: val('ot_desc'),
-          consent: true
-        };
-
-        const res = await ProdStore.submitRespondentSurvey(nextProfile, clientSessionId, getHpValue());
-        if (!res || !res.ok) {
-          errEl.textContent = (res && res.error) || '儲存填答者基本問卷失敗，請檢查連線後再試。';
-          return;
+        if (!selectedRole) { if (errEl) errEl.textContent = '請選擇「填答者身分別」。'; return; }
+        if (selectedRole === 'resident' && (!val('rv_town') || !val('rv_years'))) {
+          if (errEl) errEl.textContent = '請填寫設籍／居住鄉市與居住澎湖年資。'; return;
+        }
+        if (selectedRole === 'tourist' && !val('tv_visits')) {
+          if (errEl) errEl.textContent = '請選擇累計造訪澎湖次數。'; return;
+        }
+        if (selectedRole === 'scholar' && (!val('sc_org') || !val('sc_field'))) {
+          if (errEl) errEl.textContent = '請填寫所屬學術機構與研究專長領域。'; return;
+        }
+        if (selectedRole === 'other' && !val('ot_desc')) {
+          if (errEl) errEl.textContent = '請填寫身分與澎湖關聯說明。'; return;
+        }
+        if (!val('sv_age_range') || !val('sv_gender') || !val('sv_edu') || !val('sv_region')) {
+          if (errEl) errEl.textContent = '請完整填寫年齡區間、性別、最高教育程度與常住地區。'; return;
+        }
+        if (!selectedFam) { if (errEl) errEl.textContent = '請點選澎湖地名熟悉程度量表（1 至 5）。'; return; }
+        if (!$('#sv_consent') || !$('#sv_consent').checked) {
+          if (errEl) errEl.textContent = '請勾選研究倫理與知情同意聲明。'; return;
         }
 
-        sessionProfile = nextProfile;
-        sessionConfirmed = true;
-        state.sessionCheckedOut = false;
-        modal.classList.remove('open');
-        updateIdentityBar();
-        updateSessionSubmitBar();
-        showToast('已完成填答者身分確認，歡迎開始參與調查', 'success');
+        const btn = $('#btn_submit_identity');
+        btn.disabled = true;
+        try {
+          const nextProfile = {
+            id: (sessionProfile && sessionProfile.id) || uid('resp'),
+            role: selectedRole,
+            age: val('sv_age_range'),
+            ageRange: val('sv_age_range'),
+            gender: val('sv_gender'),
+            edu: val('sv_edu'),
+            region: val('sv_region'),
+            lang: $$('input[name="sv_lang"]:checked', bodyEl).map((x) => x.value).join('、') || '華語（國語）',
+            familiarity: selectedFam,
+            township: val('rv_town'),
+            yearsRange: val('rv_years'),
+            visits: val('tv_visits'),
+            org: val('sc_org'),
+            field: val('sc_field'),
+            desc: val('ot_desc'),
+            consent: true
+          };
 
-        const nextFn = pendingActionAfterIdentity;
-        pendingActionAfterIdentity = null;
-        if (typeof nextFn === 'function') nextFn();
-      } finally {
-        btn.disabled = false;
-      }
-    };
+          const res = await ProdStore.submitRespondentSurvey(nextProfile, clientSessionId, getHpValue());
+          if (!res || !res.ok) {
+            if (errEl) errEl.textContent = (res && res.error) || '儲存填答者基本問卷失敗，請檢查連線後再試。';
+            return;
+          }
+
+          sessionProfile = nextProfile;
+          sessionConfirmed = true;
+          state.sessionCheckedOut = false;
+          modal.classList.remove('open');
+          updateIdentityBar();
+          updateSessionSubmitBar();
+          showToast('已完成填答者身分確認，歡迎開始參與調查', 'success');
+
+          const nextFn = pendingActionAfterIdentity;
+          pendingActionAfterIdentity = null;
+          if (typeof nextFn === 'function') nextFn();
+        } finally {
+          btn.disabled = false;
+        }
+      };
+    }
   }
 
   function requireIdentity(fn) {
@@ -1503,12 +1809,15 @@
     const footEl = $('#finish_modal_footer');
     if (!modal || !titleEl || !bodyEl || !footEl) return;
 
+    closeTour();
+    if ($('#finish_form_err')) $('#finish_form_err').textContent = '';
+
     const cfg = ProdStore.config || DEFAULT_SITE_CONFIG;
     const roles = getRolesMap();
     const { items, counts } = summarizeSessionSubs();
 
     finishThankYouActive = false;
-    titleEl.textContent = '確認本次調查填答明細與送出';
+    titleEl.textContent = '確認送出本次填答紀錄';
 
     const changesHtml = items.length
       ? items
@@ -1537,13 +1846,18 @@
             `;
           })
           .join('')
-      : '<div style="font-size:12.5px;color:var(--basalt-500);padding:6px 0;">本次尚未操作點位新增或名稱認知度填答，您仍可直接送出基本問卷或回饋意見。</div>';
+      : '<div style="font-size:12.5px;color:var(--basalt-500);padding:6px 0;">本次尚未操作點位新增或名稱認知度填答，您仍可直接完成基本身分問卷或回饋意見送出。</div>';
 
     const curRole = sessionProfile?.role || '';
     const roleLabel = roles[curRole]?.label || '尚未設定';
     const famLabel = sessionProfile?.familiarity ? (FAMILIARITY_LABELS[sessionProfile.familiarity] || sessionProfile.familiarity) : '尚未評分';
 
     bodyEl.innerHTML = `
+      <div class="finish-thank-box">
+        <h3>感謝參與澎湖活地名空間調查</h3>
+        <p>${esc(cfg.thankYouBody || DEFAULT_SITE_CONFIG.thankYouBody)}</p>
+      </div>
+
       <div class="finish-backend-notice">
         ${esc(cfg.finalSubmitNoticeText || DEFAULT_SITE_CONFIG.finalSubmitNoticeText)}
       </div>
@@ -1555,8 +1869,8 @@
         </div>
         <div class="finish-breakdown-grid">
           <div class="finish-breakdown-cell"><span>新增點位</span><strong>${counts.place}</strong></div>
-          <div class="finish-breakdown-cell"><span>補充俗稱別名</span><strong>${counts.alias}</strong></div>
-          <div class="finish-breakdown-cell"><span>口述田野備註</span><strong>${counts.note}</strong></div>
+          <div class="finish-breakdown-cell"><span>地名變體／俗稱</span><strong>${counts.alias}</strong></div>
+          <div class="finish-breakdown-cell"><span>源流與田野備註</span><strong>${counts.note}</strong></div>
           <div class="finish-breakdown-cell"><span>地名認知填答</span><strong>${counts.cognition}</strong></div>
         </div>
       </div>
@@ -1571,31 +1885,38 @@
       <div class="finish-identity-card">
         <div class="finish-identity-head">
           <span>填答者身分資訊確認與收集</span>
-          <button type="button" id="btn_finish_edit_identity" class="btn btn-secondary btn-sm">${sessionProfile ? '修改完整背景問卷' : '開啟完整背景問卷'}</button>
+          <button type="button" id="btn_finish_open_identity" class="btn btn-secondary btn-sm">${sessionProfile ? '修改完整背景問卷' : '開啟完整背景問卷'}</button>
         </div>
         ${
           sessionProfile
             ? `
               <div class="finish-identity-grid">
                 <div><strong>身分別：</strong>${esc(roleLabel)}</div>
-                <div><strong>年齡／性別：</strong>${esc(sessionProfile.ageRange)} · ${esc(sessionProfile.gender)}</div>
-                <div><strong>常住地區：</strong>${esc(sessionProfile.region)}</div>
+                <div><strong>年齡／性別：</strong>${esc(sessionProfile.ageRange || '未提供')} · ${esc(sessionProfile.gender || '未提供')}</div>
+                <div><strong>常住地區：</strong>${esc(sessionProfile.region || '未提供')}</div>
                 <div><strong>澎湖地名熟悉度：</strong>${esc(famLabel)}</div>
               </div>
             `
             : `
-              <div style="font-size:12.5px;color:var(--basalt-700);margin-bottom:8px;">您尚未完成基本背景問卷，可於此快速點選填答者身分：</div>
-              <div class="form-row-2">
+              <div style="font-size:12.5px;color:var(--basalt-700);margin-bottom:8px;">若尚未填寫完整背景問卷，可於此快速選填身分與熟悉度：</div>
+              <div class="form-row-3">
                 <div class="form-group" style="margin-bottom:6px;">
-                  <label for="fin_q_role" class="form-label" style="font-size:12px;">填答者身分別</label>
-                  <select id="fin_q_role" class="select-control select-sm">
+                  <label for="fin_quick_role" class="form-label" style="font-size:12px;">填答者身分別</label>
+                  <select id="fin_quick_role" class="select-control select-sm">
                     <option value="">請選擇…</option>
-                    ${Object.entries(roles).map(([k, r]) => `<option value="${esc(k)}">${esc(r.label)}</option>`).join('')}
+                    ${Object.entries(roles).map(([k, r]) => `<option value="${esc(k)}">${esc(r.shortLabel || r.label)}</option>`).join('')}
                   </select>
                 </div>
                 <div class="form-group" style="margin-bottom:6px;">
-                  <label for="fin_q_fam" class="form-label" style="font-size:12px;">澎湖地名熟悉度 (1–5)</label>
-                  <select id="fin_q_fam" class="select-control select-sm">
+                  <label for="fin_quick_age" class="form-label" style="font-size:12px;">年齡區間</label>
+                  <select id="fin_quick_age" class="select-control select-sm">
+                    <option value="">請選擇…</option>
+                    ${AGE_RANGES.map((a) => `<option value="${esc(a)}">${esc(a)}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="form-group" style="margin-bottom:6px;">
+                  <label for="fin_quick_fam" class="form-label" style="font-size:12px;">地名熟悉度</label>
+                  <select id="fin_quick_fam" class="select-control select-sm">
                     <option value="">請選擇…</option>
                     ${Object.entries(FAMILIARITY_LABELS).map(([k, lbl]) => `<option value="${esc(k)}">${esc(lbl)}</option>`).join('')}
                   </select>
@@ -1605,12 +1926,15 @@
         }
       </div>
 
-      <div class="form-group">
-        <label class="radio-label" style="font-weight:700;margin-bottom:8px;">
-          <input type="checkbox" id="fin_leave_contact" />
-          <span>${esc(cfg.feedbackPromptText || DEFAULT_SITE_CONFIG.feedbackPromptText)}</span>
-        </label>
-        <div id="fin_contact_box" style="padding:10px 12px;background:var(--sand-50);border:1px solid var(--basalt-200);border-radius:var(--radius-sm);">
+      <div class="finish-identity-card">
+        <div style="font-size:13.5px;font-weight:700;color:var(--navy-900);margin-bottom:8px;">
+          ${esc(cfg.feedbackPromptText || DEFAULT_SITE_CONFIG.feedbackPromptText)}
+        </div>
+        <div class="radio-inline-group" style="margin-bottom:6px;">
+          <label class="radio-label"><input type="radio" name="fin_contact_choice" value="no" checked /><span>不用留下聯絡資訊，直接送出</span></label>
+          <label class="radio-label"><input type="radio" name="fin_contact_choice" value="yes" /><span>願意留下聯絡方式或意見回饋（絕不公開）</span></label>
+        </div>
+        <div id="fin_contact_fields" style="display:none;padding:10px 12px;margin-top:6px;background:var(--sand-50);border:1px solid var(--basalt-200);border-radius:var(--radius-sm);">
           <div class="form-row-2">
             <div class="form-group" style="margin-bottom:8px;">
               <label for="fin_contact_name" class="form-label" style="font-size:12px;">稱呼／姓名（選填，絕不公開）</label>
@@ -1627,12 +1951,11 @@
           </div>
         </div>
       </div>
-      <div id="fin_err" style="color:var(--status-rejected-fg);font-size:12.5px;font-weight:700;min-height:18px;"></div>
     `;
 
     footEl.innerHTML = `
-      <button type="button" id="btn_finish_back" class="btn btn-secondary">返回繼續填答</button>
-      <button type="button" id="btn_finish_confirm" class="btn btn-dark">確認完成送出（${counts.total} 筆）</button>
+      <button type="button" id="btn_finish_back" class="btn btn-secondary">繼續瀏覽與填答</button>
+      <button type="button" id="btn_finish_confirm" class="btn btn-dark">確認送出（${counts.total} 筆）</button>
     `;
 
     $$('[data-jump-pid]', bodyEl).forEach((b) => {
@@ -1642,9 +1965,16 @@
       });
     });
 
-    $('#btn_finish_edit_identity').addEventListener('click', () => {
+    $('#btn_finish_open_identity').addEventListener('click', () => {
       modal.classList.remove('open');
       openIdentityModal();
+    });
+
+    $$('input[name="fin_contact_choice"]', bodyEl).forEach((rad) => {
+      rad.addEventListener('change', () => {
+        const box = $('#fin_contact_fields');
+        if (box) box.style.display = rad.value === 'yes' && rad.checked ? 'block' : 'none';
+      });
     });
 
     $('#btn_finish_back').addEventListener('click', () => {
@@ -1655,17 +1985,21 @@
 
     $('#btn_finish_confirm').addEventListener('click', async () => {
       if (checkHoneypotTriggered()) return;
-      const errEl = $('#fin_err');
+      const errEl = $('#finish_form_err');
+      if (errEl) errEl.textContent = '';
+
       let effectiveProfile = sessionProfile;
-      if (!effectiveProfile && $('#fin_q_role')) {
-        const qRole = ($('#fin_q_role').value || '').trim();
-        const qFam = ($('#fin_q_fam')?.value || '').trim();
+      if (!effectiveProfile && $('#fin_quick_role')) {
+        const qRole = ($('#fin_quick_role').value || '').trim();
+        const qAge = ($('#fin_quick_age')?.value || '').trim();
+        const qFam = ($('#fin_quick_fam')?.value || '').trim();
         if (qRole) {
           effectiveProfile = {
             id: uid('resp'),
             role: qRole,
             familiarity: qFam || '3',
-            ageRange: '未提供',
+            age: qAge || '未提供',
+            ageRange: qAge || '未提供',
             gender: '未提供',
             edu: '未提供',
             region: '未提供',
@@ -1678,9 +2012,13 @@
         }
       }
 
-      const emailVal = ($('#fin_email')?.value || '').trim();
+      const wantContact = ($('input[name="fin_contact_choice"]:checked', bodyEl)?.value || 'no') === 'yes';
+      const emailVal = wantContact ? ($('#fin_email')?.value || '').trim() : '';
+      const contactNameVal = wantContact ? ($('#fin_contact_name')?.value || '').trim() : '';
+      const opinionVal = wantContact ? ($('#fin_opinion')?.value || '').trim() : '';
+
       if (emailVal && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailVal)) {
-        errEl.textContent = '請輸入有效的電子信箱格式，或留空略過。';
+        if (errEl) errEl.textContent = '請輸入有效的電子信箱格式，或留空略過。';
         return;
       }
 
@@ -1693,17 +2031,17 @@
           profile: effectiveProfile,
           totalCount: counts.total,
           breakdown: counts,
-          leaveContact: Boolean($('#fin_leave_contact')?.checked || emailVal || ($('#fin_contact_name')?.value || '').trim() || ($('#fin_opinion')?.value || '').trim()),
-          contactName: ($('#fin_contact_name')?.value || '').trim(),
+          leaveContact: Boolean(wantContact && (emailVal || contactNameVal || opinionVal)),
+          contactName: contactNameVal,
           email: emailVal,
-          opinion: ($('#fin_opinion')?.value || '').trim(),
+          opinion: opinionVal,
           hp_website: getHpValue()
         });
 
         if (!checkoutRes || !checkoutRes.ok) {
-          errEl.textContent = (checkoutRes && checkoutRes.error) || '確認送出時發生連線問題，請稍後重試。';
+          if (errEl) errEl.textContent = (checkoutRes && checkoutRes.error) || '確認送出時發生連線問題，請稍後重試。';
           btn.disabled = false;
-          btn.textContent = `確認完成送出（${counts.total} 筆）`;
+          btn.textContent = `確認送出（${counts.total} 筆）`;
           return;
         }
 
@@ -1711,15 +2049,15 @@
         finishThankYouActive = true;
         updateSessionSubmitBar();
 
-        titleEl.textContent = '調查填答已確認送出完成';
+        titleEl.textContent = cfg.thankYouTitle || DEFAULT_SITE_CONFIG.thankYouTitle;
         bodyEl.innerHTML = `
           <div class="finish-thank-box">
             <h3>${esc(cfg.thankYouTitle || DEFAULT_SITE_CONFIG.thankYouTitle)}</h3>
             <p>${esc(cfg.thankYouBody || DEFAULT_SITE_CONFIG.thankYouBody)}</p>
           </div>
           <div class="finish-stat-card">
-            <div style="font-size:13px;color:var(--basalt-700);">
-              本次共確認彙整 <strong>${counts.total} 筆</strong>（新增點位 ${counts.place}、別名俗稱 ${counts.alias}、田野備註 ${counts.note}、地名認知填答 ${counts.cognition}）。
+            <div style="font-size:13px;color:var(--basalt-700);line-height:1.7;">
+              本次共確認彙整 <strong>${counts.total} 筆</strong>（新增點位 ${counts.place}、地名變體／俗稱 ${counts.alias}、田野備註 ${counts.note}、地名認知填答 ${counts.cognition}）。
               <br />送出時間（UTC+8）：<strong style="font-family:var(--font-mono);">${esc(checkoutRes.confirmedAt || core.nowISO())}</strong>
             </div>
           </div>
@@ -1728,13 +2066,13 @@
           </p>
         `;
         footEl.innerHTML = `
-          <button type="button" id="btn_finish_thank_close" class="btn btn-dark">關閉視窗並重新整理</button>
+          <button type="button" id="btn_finish_done_close" class="btn btn-dark">關閉視窗並重新整理</button>
         `;
-        $('#btn_finish_thank_close').addEventListener('click', handleFinishModalClose);
+        $('#btn_finish_done_close').addEventListener('click', handleFinishModalClose);
       } catch (err) {
-        errEl.textContent = '送出過程中斷：' + (err && err.message ? err.message : '未知錯誤');
+        if (errEl) errEl.textContent = '送出過程中斷：' + (err && err.message ? err.message : '未知錯誤');
         btn.disabled = false;
-        btn.textContent = `確認完成送出（${counts.total} 筆）`;
+        btn.textContent = `確認送出（${counts.total} 筆）`;
       }
     });
 
@@ -1745,6 +2083,11 @@
   function getTourSteps() {
     const cfg = ProdStore.config || DEFAULT_SITE_CONFIG;
     return Array.isArray(cfg.tourSteps) && cfg.tourSteps.length ? cfg.tourSteps : DEFAULT_SITE_CONFIG.tourSteps;
+  }
+
+  function startTour() {
+    tourIndex = 0;
+    renderTourStep();
   }
 
   function renderTourStep() {
@@ -1759,55 +2102,114 @@
     const panel = $('#tour_panel');
     if (!overlay || !spot || !panel) return;
 
-    $('#tour_step_tag').textContent = `${st.stepLabel || `步驟 ${tourIndex + 1}`} (${tourIndex + 1}/${steps.length})`;
-    $('#tour_title').textContent = st.title || '';
-    $('#tour_body').textContent = st.body || '';
-    $('#tour_prev').disabled = tourIndex === 0;
-    $('#tour_next').textContent = tourIndex === steps.length - 1 ? '完成導覽' : '下一步';
+    const vw = root.innerWidth || 1280;
+    const isMobViewport = vw <= 860;
+    let sel = st.target || '';
+    if (isMobViewport) {
+      if (sel === '[data-tour="identity"]' || sel === '[data-tour="directory"]') {
+        if (state.panelView !== 'home') {
+          state.panelView = 'home';
+          renderPanel();
+        }
+        setMobileTab('list');
+      } else {
+        setMobileTab('map');
+      }
+      if (sel === '[data-tour="add"]') sel = '[data-tour="add-m"]';
+      if (sel === '[data-tour="finish"]') sel = '[data-tour="finish-m"]';
+    } else if ((sel === '[data-tour="directory"]' || sel === '[data-tour="add"]') && state.panelView !== 'home') {
+      state.panelView = 'home';
+      renderPanel();
+    }
 
-    const target = st.target ? document.querySelector(st.target) : null;
-    if (target && typeof target.getBoundingClientRect === 'function') {
-      const r = target.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) {
+    const stepTagTxt = `${st.stepLabel || `步驟 ${tourIndex + 1}`} (${tourIndex + 1}/${steps.length})`;
+    const isLast = tourIndex === steps.length - 1;
+
+    panel.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+        <span id="tour_step_tag" class="tour-step-tag">${esc(stepTagTxt)}</span>
+        <button type="button" id="tour_close_x" class="modal-close-btn" aria-label="關閉導覽">&times;</button>
+      </div>
+      <h3 id="tour_title" class="tour-title" style="margin:0 0 8px;font-size:16px;color:var(--navy-900);">${esc(st.title || '')}</h3>
+      <p id="tour_body" class="tour-body" style="margin:0 0 14px;font-size:13.5px;color:var(--basalt-700);line-height:1.65;">${esc(st.body || '')}</p>
+      <div class="tour-footer" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <button type="button" id="tour_skip_btn" class="btn btn-secondary btn-sm">略過導覽</button>
+        <div style="display:flex;gap:8px;">
+          <button type="button" id="tour_prev_btn" class="btn btn-secondary btn-sm" ${tourIndex === 0 ? 'disabled' : ''}>上一步</button>
+          <button type="button" id="tour_next_btn" class="btn btn-dark btn-sm">${isLast ? '開始使用地圖' : '下一步'}</button>
+        </div>
+      </div>
+    `;
+
+    $('#tour_close_x').addEventListener('click', closeTour);
+    $('#tour_skip_btn').addEventListener('click', closeTour);
+    $('#tour_prev_btn').addEventListener('click', () => {
+      if (tourIndex > 0) {
+        tourIndex--;
+        renderTourStep();
+      }
+    });
+    $('#tour_next_btn').addEventListener('click', () => {
+      if (tourIndex >= steps.length - 1) {
+        closeTour();
+      } else {
+        tourIndex++;
+        renderTourStep();
+      }
+    });
+
+    overlay.classList.add('open');
+
+    const positionTourUi = () => {
+      const target = sel ? document.querySelector(sel) : null;
+      const r = target && typeof target.getBoundingClientRect === 'function' ? target.getBoundingClientRect() : null;
+      const vh = root.innerHeight || 800;
+      const pw = Math.min(410, vw - 24);
+      const ph = panel.offsetHeight || 240;
+
+      if (r && r.width > 0 && r.height > 0) {
         spot.classList.remove('centered');
         spot.style.left = `${Math.max(4, r.left - 4)}px`;
         spot.style.top = `${Math.max(4, r.top - 4)}px`;
         spot.style.width = `${r.width + 8}px`;
         spot.style.height = `${r.height + 8}px`;
 
-        const vw = root.innerWidth || 1280;
-        const vh = root.innerHeight || 800;
-        const pw = Math.min(410, vw - 24);
-        let px = r.left > vw * 0.52 ? Math.max(12, r.left - pw - 16) : Math.min(vw - pw - 12, r.right + 16);
-        let py = Math.min(vh - 280, Math.max(16, r.top));
-        if (vw < 860) {
-          px = 12;
-          py = vh - 310;
+        if (isMobViewport) {
+          const px = Math.max(12, Math.min(vw - pw - 12, r.left + r.width / 2 - pw / 2));
+          const preferBelow = r.bottom + ph + 20 <= vh;
+          const preferAbove = r.top - ph - 20 >= 12;
+          const rawTop = preferBelow ? r.bottom + 14 : preferAbove ? r.top - ph - 14 : (vh - ph) / 2;
+          panel.style.left = `${px}px`;
+          panel.style.top = `${Math.max(14, Math.min(vh - ph - 14, rawTop))}px`;
+          panel.style.transform = '';
+        } else {
+          const px = r.left > vw * 0.52 ? Math.max(12, r.left - pw - 16) : Math.min(vw - pw - 12, r.right + 16);
+          const py = Math.min(Math.max(14, vh - ph - 14), Math.max(16, r.top));
+          panel.style.left = `${px}px`;
+          panel.style.top = `${py}px`;
+          panel.style.transform = '';
         }
-        panel.style.left = `${px}px`;
-        panel.style.top = `${Math.max(14, py)}px`;
-        panel.style.transform = '';
       } else {
         spot.classList.add('centered');
         panel.style.left = '50%';
         panel.style.top = '50%';
         panel.style.transform = 'translate(-50%, -50%)';
       }
-    } else {
-      spot.classList.add('centered');
-      panel.style.left = '50%';
-      panel.style.top = '50%';
-      panel.style.transform = 'translate(-50%, -50%)';
+    };
+
+    positionTourUi();
+    if (typeof root.requestAnimationFrame === 'function') {
+      root.requestAnimationFrame(() => root.requestAnimationFrame(positionTourUi));
     }
-    overlay.classList.add('open');
   }
 
   function closeTour() {
     const overlay = $('#tour_overlay');
     if (overlay) overlay.classList.remove('open');
-    try {
-      root.localStorage.setItem('penghu_vgi_tour_seen_v1', '1');
-    } catch {}
+    if ((root.innerWidth || 1280) <= 860) {
+      setMobileTab('map');
+      if (map) setTimeout(() => map.invalidateSize(), 100);
+    }
   }
 
   /* ---------- 行動裝置選單優化與頁籤切換 ---------- */
@@ -1852,12 +2254,45 @@
 
     $$('[data-close-modal]').forEach((b) => {
       b.addEventListener('click', () => {
-        const bd = b.closest('.modal-backdrop');
+        const id = b.dataset.closeModal;
+        const bd = id ? $('#' + id) : b.closest('.modal-backdrop');
+        if (bd && bd.id === 'finish_modal') {
+          handleFinishModalClose();
+          return;
+        }
         if (bd) bd.classList.remove('open');
       });
     });
 
-    // 行動裝置大字級選單關閉按鈕已由 core.js #academic_mobile_select_backdrop 統一處理
+    document.addEventListener('click', (e) => {
+      const t = e.target;
+      if (t && t.classList && t.classList.contains('modal-backdrop')) {
+        if (t.id === 'finish_modal') {
+          handleFinishModalClose();
+        } else if (t.id !== 'academic_mobile_select_backdrop') {
+          t.classList.remove('open');
+        }
+      }
+      if (t && typeof t.closest === 'function') {
+        if (!t.closest('.basemap-switcher') && $('#basemap_menu')) {
+          $('#basemap_menu').classList.remove('open');
+        }
+        if (!t.closest('.map-search-bar') && $('#map_search_results')) {
+          $('#map_search_results').classList.remove('open');
+        }
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        const tourOv = $('#tour_overlay');
+        if (tourOv && tourOv.classList.contains('open')) {
+          closeTour();
+        } else if (finishThankYouActive) {
+          handleFinishModalClose();
+        }
+      }
+    });
 
     if ($('#btn_search_toggle')) {
       $('#btn_search_toggle').addEventListener('click', () => {
@@ -1892,8 +2327,8 @@
       b.addEventListener('click', () => {
         state.vizMode = b.dataset.viz;
         $$('.viz-mode-btn[data-viz]').forEach((x) => x.classList.toggle('active', x === b));
-        if (state.vizMode !== 'points' && $('#heatmap_panel')) {
-          $('#heatmap_panel').classList.add('visible');
+        if ($('#heatmap_panel')) {
+          $('#heatmap_panel').classList.toggle('visible', state.vizMode !== 'points');
         }
         refreshMapLayers();
       });
@@ -1912,42 +2347,26 @@
       });
     }
 
-    if ($('#btn_dock_close')) $('#btn_dock_close').addEventListener('click', backToHome);
     if ($('#btn_dock_cancel')) $('#btn_dock_cancel').addEventListener('click', backToHome);
     if ($('#btn_dock_center')) {
       $('#btn_dock_center').addEventListener('click', () => {
         const c = map ? map.getCenter() : { lat: 23.565, lng: 119.575 };
-        setDraftCoord(c.lat, c.lng, true);
+        setDraftCoord(c.lat, c.lng, false);
       });
     }
-    if ($('#btn_dock_toggle_coords')) {
-      $('#btn_dock_toggle_coords').addEventListener('click', () => {
-        state.showManualCoords = !state.showManualCoords;
-        if (state.panelView === 'placing') {
+    if ($('#btn_dock_next')) {
+      $('#btn_dock_next').addEventListener('click', () => {
+        if (!state.draftCoord) {
           const c = map ? map.getCenter() : { lat: 23.565, lng: 119.575 };
-          setDraftCoord(c.lat, c.lng, true);
-        } else {
-          renderPanel();
+          setDraftCoord(c.lat, c.lng, false);
         }
+        proceedToNewPointForm();
       });
     }
 
     if ($('#btn_open_tour')) {
-      $('#btn_open_tour').addEventListener('click', () => {
-        tourIndex = 0;
-        renderTourStep();
-      });
+      $('#btn_open_tour').addEventListener('click', startTour);
     }
-    if ($('#tour_prev')) $('#tour_prev').addEventListener('click', () => { tourIndex--; renderTourStep(); });
-    if ($('#tour_next')) {
-      $('#tour_next').addEventListener('click', () => {
-        const steps = getTourSteps();
-        if (tourIndex >= steps.length - 1) closeTour();
-        else { tourIndex++; renderTourStep(); }
-      });
-    }
-    if ($('#tour_skip')) $('#tour_skip').addEventListener('click', closeTour);
-    if ($('#tour_close_btn')) $('#tour_close_btn').addEventListener('click', closeTour);
 
     $$('.mobile-nav-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1989,24 +2408,22 @@
     enhanceMobileSelects(document);
 
     const cfg = ProdStore.config || DEFAULT_SITE_CONFIG;
-    let seen = false;
-    try {
-      seen = root.localStorage.getItem('penghu_vgi_tour_seen_v1') === '1';
-    } catch {}
-    if (!seen && cfg.autoShowTour !== false && $('#tour_overlay')) {
-      tourIndex = 0;
-      setTimeout(renderTourStep, 350);
+    if (cfg.autoShowTour !== false && $('#tour_overlay')) {
+      setTimeout(startTour, 300);
     }
   }
 
   root.PenghuPublicApp = {
     boot,
+    startTour,
+    closeTour,
     openFinishModal,
     openPrivacyModal,
     openIdentityModal,
     openStatsModal,
     handleFinishModalClose,
     getTourSteps,
+    setMobileTab,
     getState: () => state
   };
 

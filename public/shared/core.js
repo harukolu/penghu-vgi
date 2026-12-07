@@ -1159,6 +1159,7 @@
             this.connectionState = 'connected';
             return true;
           }
+          this.connectionState = 'offline';
         } catch (_) {
           this.connectionState = 'offline';
         }
@@ -1239,7 +1240,16 @@
           });
           const data = await r.json().catch(() => ({}));
           if (!r.ok || !data.access_token) {
-            return { ok: false, error: data.error_description || data.msg || 'Supabase 管理員驗證失敗。' };
+            const rawMsg = String(data.error_description || data.message || data.msg || data.error || '').trim();
+            let friendly = rawMsg || `Supabase 管理員驗證失敗（HTTP ${r.status}）。`;
+            if (/invalid login credentials|invalid_credentials/i.test(rawMsg)) {
+              friendly = `信箱或密碼錯誤，請確認 Supabase Authentication 帳號密碼（${rawMsg}）。`;
+            } else if (/email not confirmed/i.test(rawMsg)) {
+              friendly = '此帳號尚未完成驗證，請於 Supabase Authentication → Users 刪除該帳號後重建，並務必勾選「Auto Confirm User」。';
+            } else if (/invalid api key|no api key/i.test(rawMsg)) {
+              friendly = `Supabase API Key 格式不正確，請檢查 GitHub Actions Variables 中的 PROD_SUPABASE_ANON_KEY（${rawMsg}）。`;
+            }
+            return { ok: false, error: friendly };
           }
           this.adminToken = data.access_token;
           // Verify admin allowlist via RPC
@@ -1251,7 +1261,10 @@
           const chkJson = await chk.json().catch(() => ({}));
           if (!chk.ok || !chkJson.ok) {
             this.adminToken = '';
-            return { ok: false, error: '此帳號尚未列入 Supabase `public.vgi_admins` 研究管理員授權名單。' };
+            if (chk.status === 404) {
+              return { ok: false, error: '找不到 Supabase check_vgi_admin() 函式（HTTP 404），請先至 SQL Editor 完整執行 schema.sql。' };
+            }
+            return { ok: false, error: '此帳號尚未列入 Supabase `public.vgi_admins` 研究管理員授權名單（請依 user_id 寫入該表）。' };
           }
           this.adminUser = (data.user && data.user.email) || usernameOrEmail;
           this.adminExpiresAt = data.expires_at ? toUTC8Parts(data.expires_at * 1000) ? nowISO(data.expires_at * 1000) : '' : '';

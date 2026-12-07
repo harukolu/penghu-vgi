@@ -681,7 +681,8 @@ html, body {
 }
 
 .brand-wordcloud-badge {
-  width: 72px;
+  min-width: 78px;
+  width: auto;
   height: 44px;
   border-radius: var(--radius-sm);
   background: var(--navy-50);
@@ -689,7 +690,7 @@ html, body {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  padding: 3px 6px;
+  padding: 3px 7px;
   line-height: 1.15;
   flex-shrink: 0;
   user-select: none;
@@ -699,12 +700,11 @@ html, body {
 .brand-wordcloud-badge span {
   display: block;
   white-space: nowrap;
-  overflow: hidden;
 }
 
-.wc-row-1 { font-size: 9.5px; color: var(--basalt-500); }
-.wc-row-2 { font-size: 11.5px; font-weight: 800; color: var(--navy-800); }
-.wc-row-3 { font-size: 9px; color: var(--navy-700); }
+.wc-row-1 { font-size: 9px; color: var(--basalt-500); }
+.wc-row-2 { font-size: 11px; font-weight: 800; color: var(--navy-800); }
+.wc-row-3 { font-size: 8.8px; color: var(--navy-700); }
 
 .brand-titles { min-width: 0; }
 
@@ -739,6 +739,8 @@ html, body {
   padding: 5px 10px;
   border-radius: var(--radius-sm);
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .head-link-btn:hover {
@@ -761,6 +763,10 @@ html, body {
   gap: 10px;
   flex-shrink: 0;
 }
+.identity-status-box .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 
 #side_panel_body {
   flex: 1;
@@ -782,6 +788,8 @@ html, body {
   background: var(--sand-50);
   flex-shrink: 0;
 }
+.footer-source-txt { min-width: 0; }
+.footer-right-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 /* 第一版按鈕、卡片與表單元件 */
 .zj-hero-callout {
@@ -1530,6 +1538,10 @@ html, body {
   gap: 10px;
   flex-shrink: 0;
 }
+.session-submit-bar .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 .session-submit-bar.is-confirmed {
   background: hsl(152, 48%, 95%);
   border-top-color: hsl(152, 62%, 31%);
@@ -1722,6 +1734,7 @@ html, body {
   }
   #map_stage {
     width: 100%;
+    height: calc(100vh - 50px);
     height: calc(100dvh - 50px - var(--safe-b));
   }
   #side_panel {
@@ -1731,6 +1744,7 @@ html, body {
     right: 0;
     width: 100%;
     min-width: 0;
+    height: calc(100vh - 50px);
     height: calc(100dvh - 50px - var(--safe-b));
     border-left: none;
     z-index: 700;
@@ -1738,6 +1752,69 @@ html, body {
   }
   #app_shell.mobile-show-panel #side_panel {
     display: flex;
+  }
+  #side_panel_head {
+    padding: 10px 14px;
+    gap: 8px;
+    flex-wrap: nowrap;
+  }
+  .brand-group {
+    gap: 9px;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .brand-wordcloud-badge {
+    min-width: 72px;
+    width: auto;
+    height: 42px;
+    padding: 3px 5px;
+  }
+  .brand-titles h1 {
+    font-size: 14.5px;
+    line-height: 1.25;
+  }
+  .brand-subtitle {
+    font-size: 11.5px;
+    line-height: 1.35;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .identity-status-box {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 7px;
+    margin: 8px 12px 0;
+    padding: 9px 11px;
+    font-size: 12.5px;
+  }
+  .identity-status-box .btn {
+    width: 100%;
+  }
+  #side_panel_body {
+    padding: 10px 12px 16px;
+  }
+  .zj-hero-callout {
+    padding: 11px 12px;
+    margin-bottom: 11px;
+  }
+  .zj-hero-callout p.lead-instruction {
+    font-size: 14px;
+  }
+  .zj-hero-callout .or-divider {
+    margin: 5px 0 7px;
+  }
+  #side_panel_bottom {
+    padding: 5px 12px;
+    font-size: 11px;
+  }
+  .footer-source-txt {
+    display: none;
+  }
+  .footer-right-group {
+    width: 100%;
+    justify-content: space-between;
   }
 
   .map-top-stack {
@@ -1770,7 +1847,11 @@ html, body {
     padding: 10px 12px;
   }
   .session-submit-bar {
-    padding: 9px 14px;
+    padding: 8px 12px;
+    gap: 8px;
+  }
+  .session-submit-sub {
+    display: none;
   }
   .cogn-btn-group {
     grid-template-columns: 1fr;
@@ -1830,7 +1911,9 @@ html, body {
   .modal-backdrop { padding: 0; align-items: flex-end; }
   .modal-dialog, .modal-dialog.modal-xl {
     max-width: 100%;
+    height: 100vh;
     height: 100dvh;
+    max-height: 100vh;
     max-height: 100dvh;
     border-radius: 0;
   }
@@ -1858,6 +1941,12 @@ html, body {
     font-size: 18px !important;
     min-height: 48px;
     padding: 11px 14px;
+  }
+  .filter-bar-compact .input-sm,
+  .filter-bar-compact .select-sm {
+    font-size: 14.5px !important;
+    min-height: 38px;
+    padding: 6px 10px;
   }
   .select-control option {
     font-size: 18px !important;
@@ -1896,6 +1985,12 @@ html, body {
   .jpg-preview-stage { order: -1; }
   .jpg-preview-stage canvas { max-height: 36vh; }
   .toast-stack { bottom: calc(62px + var(--safe-b)); }
+}
+
+@media (max-width: 360px) {
+  #side_panel_head {
+    flex-wrap: wrap;
+  }
 }
 
 /* ---------- 正式版追加樣式：隱私聲明、連線狀態與惡意表單誘捕欄位 ---------- */
@@ -1962,17 +2057,20 @@ html, body {
   background: var(--sand-50);
   color: var(--basalt-700);
 }
-.conn-pill.is-ok {
+.conn-pill.is-ok,
+.conn-pill.is-online {
   background: #ecfdf5;
   border-color: #a7f3d0;
   color: #065f46;
 }
-.conn-pill.is-warn {
+.conn-pill.is-warn,
+.conn-pill.is-retrying {
   background: #fffbeb;
   border-color: #fde68a;
   color: #92400e;
 }
-.conn-pill.is-err {
+.conn-pill.is-err,
+.conn-pill.is-offline {
   background: #fef2f2;
   border-color: #fecaca;
   color: #991b1b;
