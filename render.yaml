@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: penghu-vgi
+    runtime: node
+    plan: starter
+    buildCommand: npm install --omit=dev
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TZ
+        value: Asia/Taipei
+      - key: PORT
+        value: 3000
+      - key: TRUST_PROXY
+        value: "true"
+      - key: ADMIN_USERNAME
+        value: admin
+      - key: ADMIN_PASSWORD_HASH
+        sync: false
+      - key: TOKEN_SECRET
+        generateValue: true
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: SQLITE_PATH
+        value: /app/data/penghu_vgi_prod.sqlite
+    disk:
+      name: penghu-vgi-sqlite
+      mountPath: /app/data
+      sizeGB: 1

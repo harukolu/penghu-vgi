@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>澎湖活地名 VGI 調查系統 — 研究管理與製圖主控台（正式版 V1.0）</title>
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://wmts.nlsc.gov.tw https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://server.arcgisonline.com; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://wmts.nlsc.gov.tw https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://server.arcgisonline.com; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self';"
+  />
+  <link rel="stylesheet" href="vendor/leaflet.css" />
+  <link rel="stylesheet" href="css/styles.css" />
+  <link rel="stylesheet" href="css/admin.css" />
+</head>
+<body>
+  <!-- 管理端身分驗證閘門（預設顯示，驗證成功後方始開放控制台與資料庫操作） -->
+  <div id="login_gate" class="adm-login-backdrop" role="dialog" aria-modal="true" aria-labelledby="adm_gate_title">
+    <form id="adm_login_form" class="adm-login-card" novalidate>
+      <span class="badge badge-alias" style="margin-bottom:8px;">正式上線版 V1.0｜研究管理端身分驗證</span>
+      <h1 id="adm_gate_title" style="margin:0 0 6px;font-size:19px;font-weight:800;color:var(--navy-900);">澎湖活地名 VGI 研究管理後台</h1>
+      <p id="adm_gate_desc" style="margin:0 0 14px;font-size:12.8px;color:var(--basalt-500);line-height:1.55;">
+        本控制台僅供授權之計畫主持團隊及研究人員登入操作，用以檢核公開前台蒐集之 VGI 待審核資料、微調空間坐標、匯出分項研究報表與產製主題地圖。所有存取皆留存稽核紀錄。
+      </p>
+
+      <div id="adm_gate_mode_banner" style="padding:9px 11px;margin-bottom:12px;background:var(--sand-50);border:1px solid var(--basalt-200);border-radius:var(--radius-sm);font-size:12px;color:var(--basalt-700);line-height:1.5;">
+        正在偵測後端連線模式…
+      </div>
+
+      <div class="form-group">
+        <label id="adm_user_label" for="adm_user" class="form-label">管理者帳號 *</label>
+        <input id="adm_user" type="text" class="input-control" value="" autocomplete="username" placeholder="請輸入管理者帳號" required />
+      </div>
+      <div class="form-group">
+        <label for="adm_pass" class="form-label">管理密碼 *</label>
+        <input id="adm_pass" type="password" class="input-control" value="" autocomplete="current-password" placeholder="請輸入管理密碼" required />
+      </div>
+
+      <div id="login_err" style="color:var(--status-rejected-fg);font-size:12.5px;font-weight:700;min-height:18px;margin-bottom:10px;"></div>
+
+      <div style="display:flex;gap:8px;align-items:center;justify-content:space-between;">
+        <a href="./index.html" class="btn btn-secondary btn-sm" style="text-decoration:none;">← 返回公開圖台</a>
+        <button type="submit" id="btn_adm_login" class="btn btn-dark">驗證並進入控制台</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- 管理主工作台（未通過驗證前隱藏） -->
+  <div id="admin_app" class="adm-shell" style="display:none;">
+    <header class="adm-head">
+      <div>
+        <h1 style="margin:0;font-size:17px;font-weight:800;">澎湖活地名 VGI — 研究管理與製圖主控台</h1>
+        <p style="margin:2px 0 0;font-size:11.8px;opacity:0.86;">
+          正式上線版 V1.0 ｜ 全系統採台灣標準時間 (UTC+8) 紀錄 ｜ 資料審核隔離與分項學術匯出
+        </p>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span id="adm_sync_pill" class="live-sync-pill"><span class="live-sync-dot"></span><span>已連線正式資料庫</span></span>
+        <span id="adm_user_badge" class="badge badge-alias" style="background:rgba(255,255,255,0.16);color:#ffffff;"></span>
+        <a id="link_open_public" href="./index.html" target="_blank" rel="noopener" class="btn btn-secondary btn-sm" style="text-decoration:none;">開啟公開前台地圖</a>
+        <button type="button" id="btn_adm_logout" class="btn btn-danger-outline btn-sm">登出</button>
+      </div>
+    </header>
+
+    <!-- 管理功能分頁列 -->
+    <nav class="adm-nav" id="adm_tabs" role="tablist">
+      <button type="button" class="adm-tab-btn active" data-tab="map">空間點位拖曳微調與編修</button>
+      <button type="button" class="adm-tab-btn" data-tab="queue">即時待審核佇列 (<span id="badge_pending_cnt">0</span>)</button>
+      <button type="button" class="adm-tab-btn" data-tab="import">CSV 批次匯入點位</button>
+      <button type="button" class="adm-tab-btn" data-tab="export">空間資料匯出與主題圖輸出</button>
+      <button type="button" class="adm-tab-btn" data-tab="cms">系統文案與調查參數設定</button>
+      <button type="button" class="adm-tab-btn" data-tab="security">資安防護與連線狀態</button>
+    </nav>
+
+    <div class="adm-body">
+      <!-- 分頁 1：空間點位拖曳微調與屬性編修 -->
+      <section class="adm-split-pane active mob-map" id="pane_map">
+        <div class="mob-adm-switch">
+          <button type="button" class="btn btn-dark btn-sm" id="btn_mob_map" style="flex:1;">地圖拖曳微調</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn_mob_list" style="flex:1;">點位清冊編修</button>
+        </div>
+
+        <div class="adm-map-col">
+          <div id="adm_mapa"></div>
+
+          <div class="map-top-stack">
+            <div class="notice-map-banner">
+              <span>
+                <strong>空間點位幾何微調模式（預設臺灣通用電子地圖）：</strong>可直接於地圖按住任一點位標記拖動微調位置，放開後自動更新 WGS84 與 TWD97 座標。
+              </span>
+              <button type="button" id="btn_undo_drag" class="btn btn-secondary btn-sm" disabled style="flex-shrink:0;">復原上一步微調</button>
+            </div>
+          </div>
+
+          <div class="basemap-switcher">
+            <button type="button" id="adm_basemap_thumb" class="basemap-thumb-btn" title="切換三種標準底圖">
+              <div id="adm_thumb_preview" class="basemap-thumb-preview">
+                <span id="adm_thumb_label" class="basemap-thumb-label">通用電子圖</span>
+              </div>
+            </button>
+            <div id="adm_basemap_menu" class="basemap-menu">
+              <button type="button" class="basemap-option active" data-adm-base="nlsc_emap">臺灣通用電子地圖（預設）</button>
+              <button type="button" class="basemap-option" data-adm-base="osm_muted">清爽街道底圖</button>
+              <button type="button" class="basemap-option" data-adm-base="satellite">高解析衛星／正射影像</button>
+            </div>
+          </div>
+
+          <div class="map-viz-dock">
+            <div id="adm_coord_bar" class="coord-live-bar">
+              WGS84 / TWD97 即時座標讀數
+            </div>
+          </div>
+        </div>
+
+        <div class="adm-side-col">
+          <div style="padding:12px 14px;border-bottom:1px solid var(--basalt-200);display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;gap:8px;">
+              <input type="search" id="adm_spot_search" class="input-control input-sm" placeholder="檢索點位名稱、別名或鄉市…" />
+              <button type="button" id="btn_adm_add_spot" class="btn btn-dark btn-sm" style="flex-shrink:0;">＋ 新增基準點位</button>
+            </div>
+            <div id="adm_spot_summary" style="font-size:12px;color:var(--basalt-500);font-family:var(--font-mono);"></div>
+          </div>
+          <div id="adm_spot_list" style="flex:1;overflow-y:auto;padding:10px 14px 20px;"></div>
+        </div>
+      </section>
+
+      <!-- 分頁 2：即時待審核佇列 -->
+      <section class="adm-pane" id="pane_queue">
+        <div style="max-width:980px;margin:0 auto;" id="queue_wrap"></div>
+      </section>
+
+      <!-- 分頁 3：CSV 批次匯入 -->
+      <section class="adm-pane" id="pane_import">
+        <div style="max-width:1080px;margin:0 auto;" id="import_wrap"></div>
+      </section>
+
+      <!-- 分頁 4：資料匯出與高解析度 JPG 主題圖 -->
+      <section class="adm-pane" id="pane_export">
+        <div style="max-width:1240px;margin:0 auto;" id="export_wrap"></div>
+      </section>
+
+      <!-- 分頁 5：CMS 文案參數 -->
+      <section class="adm-pane" id="pane_cms">
+        <div style="max-width:940px;margin:0 auto;" id="cms_wrap"></div>
+      </section>
+
+      <!-- 分頁 6：資安防護與連線狀態 -->
+      <section class="adm-pane" id="pane_security">
+        <div style="max-width:980px;margin:0 auto;" id="security_wrap"></div>
+      </section>
+    </div>
+  </div>
+
+  <!-- 點位屬性與別名編修模態框 -->
+  <div id="edit_spot_modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="edit_spot_title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="edit_spot_title">編修空間點位資料</h2>
+        <button type="button" class="banner-close-btn" data-close-modal aria-label="關閉">×</button>
+      </div>
+      <div class="modal-body" id="edit_spot_body"></div>
+      <div class="modal-footer">
+        <button type="button" id="btn_delete_spot" class="btn btn-danger-outline" style="margin-right:auto;">刪除此點位</button>
+        <button type="button" class="btn btn-secondary" data-close-modal>取消</button>
+        <button type="button" id="btn_save_spot" class="btn btn-dark">儲存變更</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast_stack" class="toast-stack" aria-live="polite"></div>
+
+  <script src="vendor/proj4.js"></script>
+  <script src="vendor/leaflet.js"></script>
+  <script src="shared/prod-config.js"></script>
+  <script src="shared/penghu-coast.js"></script>
+  <script src="shared/nsa-seed.js"></script>
+  <script src="shared/core.js"></script>
+  <script src="shared/map-engine.js"></script>
+  <script src="js/admin-app.js"></script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+services:
+  penghu-vgi:
+    build: .
+    container_name: penghu-vgi-prod
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - TZ=Asia/Taipei
+      - TRUST_PROXY=${TRUST_PROXY:-false}
+      - SQLITE_PATH=/app/data/penghu_vgi_prod.sqlite
+    volumes:
+      - ./data:/app/data

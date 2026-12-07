@@ -1,0 +1,15 @@
+{
+  "name": "penghu-vgi",
+  "version": "1.0.0",
+  "description": "澎湖觀光景點地名與地方俗稱自發性地理資訊調查系統 — 正式上線版 (Production V1.0)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node --no-warnings server.js",
+    "dev": "node --no-warnings server.js",
+    "hash-password": "node scripts/hash-password.js"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {}
+}

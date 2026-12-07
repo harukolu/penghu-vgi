@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>澎湖活地名 VGI 調查系統 — 澎湖群島地名空間資料庫</title>
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://wmts.nlsc.gov.tw https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://server.arcgisonline.com; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://wmts.nlsc.gov.tw https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://server.arcgisonline.com; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self';"
+  />
+  <link rel="stylesheet" href="vendor/leaflet.css" />
+  <link rel="stylesheet" href="vendor/MarkerCluster.Default.css" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <div id="app_shell">
+    <!-- 左側主圖台（桌面 66%） -->
+    <main id="map_stage">
+      <div id="mapa" role="application" aria-label="澎湖群島地名調查互動地圖"></div>
+
+      <!-- 頂部學術指引與六鄉市快速定位列 -->
+      <div class="map-top-stack">
+        <div id="notice_banner" class="notice-map-banner">
+          <span id="notice_banner_text">
+            操作指引：請點選地圖空間點位填答各名稱認知度、補充地方俗稱，或新增遺漏景點；完成所有變更後請點選右下方「確認送出本次填答」。
+          </span>
+          <button type="button" id="btn_close_notice" class="banner-close-btn" aria-label="關閉指引">×</button>
+        </div>
+
+        <div id="conn_warn_banner" class="sandbox-map-banner hidden" role="alert">
+          <span id="conn_warn_text">資料庫連線狀態異常，請稍後再試或檢查網路連線。</span>
+        </div>
+
+        <div id="announce_banner" class="announce-map-banner" style="display:none;"></div>
+
+        <div id="township_jump_bar" class="township-jump-bar" aria-label="澎湖六鄉市快速定位"></div>
+      </div>
+
+      <!-- 左上檢索框（地名／別名／WGS84 經緯度） -->
+      <div class="map-search-box" data-tour="search">
+        <div id="map_search_bar" class="map-search-bar">
+          <button type="button" id="btn_search_toggle" class="map-search-toggle" title="檢索地名、別名或經緯度" aria-label="檢索地名、別名或經緯度">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+              <circle cx="11" cy="11" r="7.5"></circle>
+              <line x1="16.8" y1="16.8" x2="21" y2="21"></line>
+            </svg>
+          </button>
+          <input type="search" id="map_search_input" class="map-search-input" placeholder="檢索地名、別名或經緯度…" autocomplete="off" />
+        </div>
+        <div id="map_search_results" class="map-search-results" aria-live="polite"></div>
+      </div>
+
+      <!-- 右上三種標準底圖切換器（預設：內政部國土測繪中心臺灣通用電子地圖） -->
+      <div class="basemap-switcher" data-tour="basemap">
+        <button type="button" id="basemap_thumb_btn" class="basemap-thumb-btn" title="切換底圖圖層" aria-label="切換底圖圖層">
+          <div id="basemap_thumb_preview" class="basemap-thumb-preview">
+            <span id="basemap_thumb_label" class="basemap-thumb-label">通用電子圖</span>
+          </div>
+        </button>
+        <div id="basemap_menu" class="basemap-menu" role="menu">
+          <button type="button" class="basemap-option active" data-base="nlsc_emap">臺灣通用電子地圖（預設）</button>
+          <button type="button" class="basemap-option" data-base="osm_muted">清爽街道底圖</button>
+          <button type="button" class="basemap-option" data-base="satellite">高解析衛星／正射影像</button>
+        </div>
+      </div>
+
+      <!-- 新增空間點位時的地圖浮動定位控制列 -->
+      <div id="map_place_dock" class="map-place-dock" aria-live="polite">
+        <div class="map-place-dock-title">
+          <span id="place_dock_title">請點擊地圖放置新空間點位（可按住粉紅標記拖曳微調）</span>
+          <button type="button" id="btn_dock_close" class="banner-close-btn" aria-label="關閉定位列">×</button>
+        </div>
+        <div id="place_dock_coord" class="map-place-dock-sub">WGS84 / TWD97 座標將於定位後顯示</div>
+        <div class="map-place-dock-actions">
+          <button type="button" id="btn_dock_center" class="btn btn-dark btn-sm">以目前地圖中心設為點位</button>
+          <button type="button" id="btn_dock_toggle_coords" class="btn btn-secondary btn-sm">手動輸入經緯度或 TWD97</button>
+          <button type="button" id="btn_dock_cancel" class="btn btn-secondary btn-sm" style="margin-left:auto;">取消新增</button>
+        </div>
+      </div>
+
+      <!-- 左下角圖層顯示與填答頻次熱點圖控制塢 -->
+      <div class="map-viz-dock" data-tour="viz">
+        <div class="viz-mode-switch" role="group" aria-label="圖層顯示模式">
+          <button type="button" class="viz-mode-btn active" data-viz="points">點位群聚圖</button>
+          <button type="button" class="viz-mode-btn" data-viz="heat">填答頻次熱點圖</button>
+          <button type="button" class="viz-mode-btn" data-viz="both">熱點＋點位疊加</button>
+          <button type="button" id="btn_toggle_heat_panel" class="viz-mode-btn" title="顯示或隱藏熱點參數設定">圖例參數</button>
+        </div>
+
+        <div id="heatmap_panel" class="heatmap-control-panel">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <strong style="font-size:12px;color:var(--navy-800);">地名填答空間核密度圖例</strong>
+            <span id="heat_stat_note" style="font-size:11px;color:var(--basalt-500);font-family:var(--font-mono);">累計 0 筆</span>
+          </div>
+          <div class="heat-legend-bar" aria-hidden="true"></div>
+          <div class="heat-legend-labels">
+            <span id="heat_legend_min">0 次（無紀錄）</span>
+            <span id="heat_legend_mid">0 次</span>
+            <span id="heat_legend_max">0 次</span>
+          </div>
+          <div class="heat-filter-row">
+            <span style="font-size:11.5px;font-weight:700;color:var(--basalt-700);">身分別篩選：</span>
+            <div id="heat_role_pills" class="heat-role-pills"></div>
+          </div>
+          <div class="heat-filter-row">
+            <label for="heat_radius_slider" style="font-size:11.5px;font-weight:700;color:var(--basalt-700);">熱區影響半徑：</label>
+            <input type="range" id="heat_radius_slider" min="16" max="54" value="30" style="flex:1;min-width:110px;" />
+            <span id="heat_radius_val" style="font-family:var(--font-mono);font-size:11.5px;color:var(--basalt-700);">30 px</span>
+          </div>
+        </div>
+
+        <div id="coord_live_bar" class="coord-live-bar">
+          WGS84: 23.56500, 119.57500 ｜ TWD97(TM2 澎湖119°): 305107, 2607257
+        </div>
+      </div>
+    </main>
+
+    <!-- 右側面板（桌面 34%） -->
+    <aside id="side_panel">
+      <header id="side_panel_head">
+        <div class="brand-group">
+          <div id="brand_home_btn" class="brand-wordcloud-badge" role="button" tabindex="0" title="回到全縣目錄首頁">
+            <span class="wc-row-1">澎湖群島</span>
+            <span class="wc-row-2">活地名</span>
+            <span class="wc-row-3">VGI 系統</span>
+          </div>
+          <div class="brand-titles">
+            <h1 id="ui_site_title">澎湖活地名 VGI 調查系統</h1>
+            <p id="ui_site_subtitle" class="brand-subtitle">澎湖群島地方地名與空間認知自發性地理資訊研究平台</p>
+          </div>
+        </div>
+        <div class="head-nav-links">
+          <button type="button" id="btn_open_tour" class="head-link-btn">操作說明</button>
+          <button type="button" id="btn_open_stats" class="head-link-btn">研究統計</button>
+          <span class="badge badge-alias" title="正式上線研究系統">正式版 V1.0</span>
+        </div>
+      </header>
+
+      <!-- 填答者身分別設定提示條（填妥基本問卷後自動隱藏） -->
+      <div id="identity_status_bar" class="identity-status-box" data-tour="identity">
+        <span id="identity_status_text">尚未設定您的填答者身分別與基本問卷</span>
+        <button type="button" id="btn_open_identity" class="btn btn-dark btn-sm">設定身分別</button>
+      </div>
+
+      <!-- 動態主內容區（首頁目錄／點位詳情／放置定位／新增點位） -->
+      <div id="side_panel_body"></div>
+
+      <!-- 統一最終確認送出功能列（常駐面板底部） -->
+      <div id="session_submit_bar" class="session-submit-bar" data-tour="finish">
+        <div class="session-submit-info">
+          <div id="session_submit_title" class="session-submit-title">本次填答：尚未進行填答</div>
+          <div id="session_submit_sub" class="session-submit-sub">完成所有點位填答與變更後請點擊確認送出</div>
+        </div>
+        <button type="button" id="btn_finish_session" class="btn btn-dark btn-sm">確認送出本次填答</button>
+      </div>
+
+      <footer id="side_panel_bottom">
+        <span>資料來源：澎湖國家風景區管理處、國土測繪中心</span>
+        <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span id="conn_status_pill" class="conn-pill">連線檢查中</span>
+          <button type="button" id="btn_open_privacy" class="privacy-link-btn">隱私權與研究倫理聲明</button>
+        </span>
+      </footer>
+    </aside>
+
+    <!-- 行動裝置底部切換列 -->
+    <nav id="mobile_nav_bar" class="mobile-nav-bar" aria-label="行動版功能導覽">
+      <button type="button" class="mobile-nav-btn active" data-mob="map">互動地圖</button>
+      <button type="button" class="mobile-nav-btn" data-mob="list">地名目錄</button>
+      <button type="button" class="mobile-nav-btn" data-mob="add">＋ 新增點位</button>
+      <button type="button" class="mobile-nav-btn" data-mob="finish">確認送出</button>
+    </nav>
+  </div>
+
+  <!-- 防自動化表單陷阱欄位（真實人類受訪者不可見且不應填寫） -->
+  <input type="text" id="hp_website" name="website" class="hp-trap" tabindex="-1" autocomplete="off" aria-hidden="true" />
+
+  <!-- 1. 填答者身分別與基本背景問卷模態框 -->
+  <div id="identity_modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="identity_modal_title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="identity_modal_title">填答者身分別與研究背景問卷</h2>
+        <button type="button" class="banner-close-btn" data-close-modal aria-label="關閉">×</button>
+      </div>
+      <div class="modal-body">
+        <p id="ui_survey_intro" style="margin:0 0 14px;font-size:13px;color:var(--basalt-700);line-height:1.6;">
+          為進行澎湖群島不同社群對地方地名之空間認知差異分析，敬請協助確認您的填答者身分與基本問卷。所有問卷資料僅供學術研究彙整統計，絕不對外公開個別填答者識別資料。
+        </p>
+
+        <div class="form-group">
+          <label class="form-label">1. 請選擇您的主要填答者身分別 *</label>
+          <div id="role_grid" class="role-selector-grid"></div>
+        </div>
+
+        <div id="role_specific_fields"></div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="sv_age_range" class="form-label">年齡區間 *</label>
+            <select id="sv_age_range" class="select-control"></select>
+          </div>
+          <div class="form-group">
+            <label for="sv_gender" class="form-label">性別 *</label>
+            <select id="sv_gender" class="select-control">
+              <option value="">請選擇…</option>
+              <option value="男性">男性</option>
+              <option value="女性">女性</option>
+              <option value="其他／不願透露">其他／不願透露</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="sv_edu" class="form-label">最高教育程度 *</label>
+            <select id="sv_edu" class="select-control">
+              <option value="">請選擇…</option>
+              <option value="國中及以下">國中及以下</option>
+              <option value="高中／高職">高中／高職</option>
+              <option value="專科／大學">專科／大學</option>
+              <option value="碩士">碩士</option>
+              <option value="博士">博士</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="sv_region" class="form-label">目前常住地區（縣市）*</label>
+            <select id="sv_region" class="select-control">
+              <option value="">請選擇…</option>
+              <option value="澎湖縣">澎湖縣</option>
+              <option value="臺北市／新北市／基隆市">臺北市／新北市／基隆市</option>
+              <option value="桃園市／新竹縣市／苗栗縣">桃園市／新竹縣市／苗栗縣</option>
+              <option value="臺中市／彰化縣／南投縣">臺中市／彰化縣／南投縣</option>
+              <option value="雲林縣／嘉義縣市／臺南市">雲林縣／嘉義縣市／臺南市</option>
+              <option value="高雄市／屏東縣">高雄市／屏東縣</option>
+              <option value="宜蘭縣／花蓮縣／臺東縣／其他離島">宜蘭縣／花蓮縣／臺東縣／其他離島</option>
+              <option value="國外或港澳地區">國外或港澳地區</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">日常使用語言（可複選）</label>
+          <div class="radio-inline-group">
+            <label class="radio-label"><input type="checkbox" name="sv_lang" value="臺灣台語（澎湖腔）" /><span>臺灣台語（澎湖腔）</span></label>
+            <label class="radio-label"><input type="checkbox" name="sv_lang" value="華語（國語）" checked /><span>華語（國語）</span></label>
+            <label class="radio-label"><input type="checkbox" name="sv_lang" value="臺灣客語" /><span>臺灣客語</span></label>
+            <label class="radio-label"><input type="checkbox" name="sv_lang" value="英語／外語" /><span>英語／外語</span></label>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">自評對澎湖群島傳統地名與地方俗稱之熟悉程度（1–5 分）*</label>
+          <div id="likert_fam" class="likert-scale-row">
+            <button type="button" class="likert-btn" data-fam="1">1<br /><small>極不熟悉</small></button>
+            <button type="button" class="likert-btn" data-fam="2">2<br /><small>略有所聞</small></button>
+            <button type="button" class="likert-btn" data-fam="3">3<br /><small>普通</small></button>
+            <button type="button" class="likert-btn" data-fam="4">4<br /><small>相當熟悉</small></button>
+            <button type="button" class="likert-btn" data-fam="5">5<br /><small>極為熟悉</small></button>
+          </div>
+        </div>
+
+        <div class="form-group" style="padding:10px 12px;background:var(--sand-50);border:1px solid var(--basalt-200);border-radius:var(--radius-sm);">
+          <label class="radio-label" style="align-items:flex-start;">
+            <input type="checkbox" id="sv_consent" style="margin-top:3px;" />
+            <span id="ui_survey_consent" style="font-size:12.5px;line-height:1.55;">
+              我已閱讀並同意參與本學術研究調查，了解所提供之地名、空間座標與問卷資訊均以匿名統計方式保存於研究管理端資料庫並僅用於地名學與地理空間分析；聯絡資訊屬自願填寫且絕不公開。
+            </span>
+          </label>
+          <div style="margin-top:6px;padding-left:22px;">
+            <button type="button" id="btn_id_open_privacy" class="privacy-link-btn">檢視完整隱私權保護與研究倫理聲明</button>
+          </div>
+        </div>
+
+        <div id="identity_form_err" style="color:var(--status-rejected-fg);font-size:12.5px;font-weight:700;min-height:18px;"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal>稍後填寫</button>
+        <button type="button" id="btn_submit_identity" class="btn btn-dark">確認身分並繼續操作</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. 研究統計摘要模態框 -->
+  <div id="stats_modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="stats_modal_title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="stats_modal_title">澎湖活地名公開圖層統計摘要</h2>
+        <button type="button" class="banner-close-btn" data-close-modal aria-label="關閉">×</button>
+      </div>
+      <div id="stats_modal_body" class="modal-body"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-dark" data-close-modal>關閉</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3. 統一確認送出與感謝完訪模態框 -->
+  <div id="finish_modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="finish_modal_title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="finish_modal_title">確認本次調查填答明細與送出</h2>
+        <button type="button" id="btn_finish_close_x" class="banner-close-btn" aria-label="關閉">×</button>
+      </div>
+      <div id="finish_modal_body" class="modal-body"></div>
+      <div id="finish_modal_footer" class="modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- 4. 隱私權與研究倫理聲明模態框 -->
+  <div id="privacy_modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="privacy_modal_title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="privacy_modal_title">研究倫理與個人資料保護聲明</h2>
+        <button type="button" class="banner-close-btn" data-close-modal aria-label="關閉">×</button>
+      </div>
+      <div id="privacy_modal_body" class="modal-body"></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-dark" data-close-modal>我已了解</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 5. 逐步互動導覽遮罩 -->
+  <div id="tour_overlay" class="tour-overlay" role="dialog" aria-modal="true" aria-labelledby="tour_title">
+    <div id="tour_spotlight" class="tour-spotlight centered"></div>
+    <div id="tour_panel" class="tour-panel">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+        <span id="tour_step_tag" class="tour-step-tag">導覽一 (1/8)</span>
+        <button type="button" id="tour_close_btn" class="banner-close-btn" aria-label="結束導覽">×</button>
+      </div>
+      <h3 id="tour_title" style="margin:0 0 8px;font-size:16px;font-weight:800;color:var(--navy-900);"></h3>
+      <div id="tour_body" style="font-size:13px;color:var(--basalt-700);line-height:1.65;white-space:pre-line;margin-bottom:14px;"></div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <button type="button" id="tour_skip" class="btn btn-secondary btn-sm">跳過導覽</button>
+        <div style="display:flex;gap:6px;">
+          <button type="button" id="tour_prev" class="btn btn-secondary btn-sm">上一步</button>
+          <button type="button" id="tour_next" class="btn btn-dark btn-sm">下一步</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 行動裝置大字級選單統一由 core.js installAcademicMobileSelectPicker() 動態掛載管理 -->
+
+  <!-- Toast 通知堆疊 -->
+  <div id="toast_stack" class="toast-stack" aria-live="polite"></div>
+
+  <!-- 嚴格載入外部本地化與核心模組（配合 strict CSP script-src 'self'） -->
+  <script src="vendor/proj4.js"></script>
+  <script src="vendor/leaflet.js"></script>
+  <script src="vendor/leaflet.markercluster.js"></script>
+  <script src="vendor/leaflet-heat.js"></script>
+  <script src="shared/prod-config.js"></script>
+  <script src="shared/penghu-coast.js"></script>
+  <script src="shared/nsa-seed.js"></script>
+  <script src="shared/core.js"></script>
+  <script src="shared/map-engine.js"></script>
+  <script src="js/public-app.js"></script>
+</body>
+</html>

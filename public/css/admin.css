@@ -1,0 +1,190 @@
+.adm-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  background: var(--sand-50);
+  overflow: hidden;
+}
+.adm-header {
+  background: var(--surface);
+  border-bottom: 1px solid var(--basalt-200);
+  padding: 10px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.adm-nav {
+  background: var(--sand-50);
+  border-bottom: 1px solid var(--basalt-200);
+  padding: 6px 18px;
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.adm-tab-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--basalt-700);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 700;
+  padding: 6px 13px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.adm-tab-btn:hover { background: var(--basalt-100); }
+.adm-tab-btn.active { background: var(--navy-800); color: #ffffff; }
+
+.adm-body {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+.adm-pane {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  display: none;
+  padding: 18px;
+  -webkit-overflow-scrolling: touch;
+}
+.adm-pane.active { display: block; }
+
+/* 分頁一：第一版左圖右欄式管理拖曳微調介面 */
+.adm-split-pane {
+  position: absolute;
+  inset: 0;
+  display: none;
+}
+.adm-split-pane.active {
+  display: flex;
+}
+.adm-map-col {
+  position: relative;
+  width: 64%;
+  height: 100%;
+  background: #e4ecf2;
+}
+#adm_mapa {
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+}
+.adm-side-col {
+  width: 36%;
+  min-width: 380px;
+  height: 100%;
+  background: var(--surface);
+  border-left: 1px solid var(--basalt-200);
+  display: flex;
+  flex-direction: column;
+}
+.adm-card {
+  background: var(--surface);
+  border: 1px solid var(--basalt-200);
+  border-radius: var(--radius-md);
+  padding: 16px 18px;
+  margin-bottom: 14px;
+}
+.adm-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.adm-kpi {
+  background: var(--surface);
+  border: 1px solid var(--basalt-200);
+  border-radius: var(--radius-md);
+  padding: 11px 14px;
+}
+.adm-kpi-lbl { font-size: 12px; color: var(--basalt-500); }
+.adm-kpi-val { font-family: var(--font-mono); font-size: 21px; font-weight: 800; color: var(--navy-800); margin-top: 2px; }
+
+.adm-jpg-layout {
+  display: grid;
+  grid-template-columns: 420px 1fr;
+  gap: 16px;
+  align-items: start;
+}
+.adm-jpg-controls {
+  max-height: 78vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.adm-jpg-sticky {
+  position: sticky;
+  top: 0;
+}
+
+.login-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 1600;
+  background: var(--sand-50);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+.login-box {
+  width: min(450px, 100%);
+  background: var(--surface);
+  border: 1px solid var(--basalt-200);
+  border-top: 4px solid var(--navy-800);
+  border-radius: var(--radius-md);
+  padding: 24px 22px;
+  box-shadow: var(--shadow-md);
+}
+
+.sec-status-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.sec-audit-row {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--basalt-200);
+  font-size: 12.5px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mob-adm-switch { display: none; }
+
+@media (max-width: 1060px) {
+  .adm-jpg-layout { grid-template-columns: 1fr; }
+  .adm-jpg-controls { max-height: none; overflow-y: visible; }
+  .adm-jpg-sticky { position: static; }
+}
+
+@media (max-width: 860px) {
+  .adm-split-pane.active { flex-direction: column; }
+  .mob-adm-switch {
+    display: flex;
+    gap: 6px;
+    padding: 8px 12px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--basalt-200);
+  }
+  .adm-map-col, .adm-side-col {
+    width: 100%;
+    min-width: 0;
+    flex: 1;
+    border-left: none;
+  }
+  .adm-split-pane.mob-list .adm-map-col { display: none; }
+  .adm-split-pane.mob-map .adm-side-col { display: none; }
+  .adm-kpi-grid { grid-template-columns: repeat(2, 1fr); }
+}
