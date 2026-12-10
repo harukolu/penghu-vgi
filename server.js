@@ -173,6 +173,18 @@ db.exec(`
     review_note TEXT NOT NULL DEFAULT '',
     reviewed_at TEXT NOT NULL DEFAULT '',
     edit_token_hash TEXT NOT NULL DEFAULT '',
+    user_id TEXT DEFAULT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    email TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    survey_profile_json TEXT NOT NULL DEFAULT '{}',
+    survey_completed INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
@@ -201,6 +213,14 @@ db.exec(`
     created_at TEXT NOT NULL
   );
 `);
+
+try {
+  const subCols = db.prepare('PRAGMA table_info(submissions)').all();
+  if (!subCols.some((c) => c.name === 'user_id')) {
+    db.exec('ALTER TABLE submissions ADD COLUMN user_id TEXT DEFAULT NULL;');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_subs_user ON submissions (user_id);');
+} catch (_) {}
 
 function inTransaction(fn) {
   db.exec('BEGIN IMMEDIATE');
@@ -331,7 +351,32 @@ function buildCleanInitialPlaces(seedArray) {
   });
 }
 
-function sanitizePlaceForPublic(raw) {
+const VALID_CONTRIB_MODES = new Set(['user_choice', 'all_named', 'all_anonymous']);
+
+function resolvePublicContributorName(raw, displayMode) {
+  const mode = VALID_CONTRIB_MODES.has(displayMode) ? displayMode : 'user_choice';
+  if (!raw || mode === 'all_anonymous') return '';
+  if (mode === 'all_named') return cleanStr(raw.contributorName || raw.publicContributorName, 32);
+  if (raw.contributorName !== undefined) {
+    return (raw.showContributor && raw.contributorName) ? cleanStr(raw.contributorName, 32) : '';
+  }
+  return cleanStr(raw.publicContributorName, 32);
+}
+
+function getCurrentContributorDisplayMode() {
+  try {
+    const cfgRow = db.prepare('SELECT config_json FROM site_config WHERE id = 1').get();
+    if (cfgRow && cfgRow.config_json) {
+      const cfg = JSON.parse(cfgRow.config_json);
+      if (VALID_CONTRIB_MODES.has(cfg && cfg.publicContributorDisplayMode)) {
+        return cfg.publicContributorDisplayMode;
+      }
+    }
+  } catch (_) {}
+  return 'user_choice';
+}
+
+function sanitizePlaceForPublic(raw, displayMode) {
   const p = JSON.parse(JSON.stringify(raw || {}));
   delete p.createdByProfile;
   delete p.sessionId;
@@ -340,6 +385,13 @@ function sanitizePlaceForPublic(raw) {
   delete p.finalConfirmed;
   delete p.adminRemark;
   delete p._appliedCognitions;
+  delete p.contributorUserId;
+  delete p.contributorName;
+  delete p.showContributor;
+
+  p.publicContributorName = displayMode
+    ? resolvePublicContributorName(raw, displayMode)
+    : cleanStr(raw && raw.publicContributorName, 32);
 
   p.aliases = Array.isArray(p.aliases)
     ? p.aliases.map((a) => ({
@@ -391,6 +443,9 @@ function extractInternalMeta(p) {
     createdByProfile: p.createdByProfile || null,
     sessionId: p.sessionId || null,
     subId: p.subId || null,
+    contributorUserId: p.contributorUserId || null,
+    contributorName: p.contributorName || '',
+    showContributor: Boolean(p.showContributor),
     confirmedAt: p.confirmedAt || '',
     finalConfirmed: Boolean(p.finalConfirmed),
     adminRemark: p.adminRemark || '',
@@ -428,6 +483,9 @@ function hydratePlaceForAdmin(row) {
   if (intl.createdByProfile) pub.createdByProfile = intl.createdByProfile;
   if (intl.sessionId) pub.sessionId = intl.sessionId;
   if (intl.subId) pub.subId = intl.subId;
+  if (intl.contributorUserId) pub.contributorUserId = intl.contributorUserId;
+  if (intl.contributorName != null) pub.contributorName = intl.contributorName;
+  if (intl.showContributor != null) pub.showContributor = Boolean(intl.showContributor);
   if (intl.confirmedAt) pub.confirmedAt = intl.confirmedAt;
   if (intl.finalConfirmed) pub.finalConfirmed = intl.finalConfirmed;
   if (intl.adminRemark) pub.adminRemark = intl.adminRemark;
@@ -445,8 +503,9 @@ function hydratePlaceForAdmin(row) {
   return pub;
 }
 
-function savePlaceRow(fullPlace) {
-  const pub = sanitizePlaceForPublic(fullPlace);
+function savePlaceRow(fullPlace, displayMode) {
+  const mode = displayMode || getCurrentContributorDisplayMode();
+  const pub = sanitizePlaceForPublic(fullPlace, mode);
   const intl = extractInternalMeta(fullPlace);
   const ts = fullPlace.updatedAt || nowUTC8ISO();
   pub.updatedAt = ts;
@@ -467,6 +526,7 @@ function rowToSub(r) {
     type: r.type,
     status: r.status,
     sessionId: r.session_id || null,
+    userId: r.user_id || null,
     placeId: r.place_id || null,
     profile: JSON.parse(r.profile_json || '{}'),
     data: JSON.parse(r.data_json || '{}'),
@@ -563,6 +623,9 @@ function syncSubmissionInDb(sub) {
       status: 'approved',
       subId: sub.id,
       sessionId: sub.sessionId || null,
+      contributorUserId: sub.userId || null,
+      contributorName: cleanStr(d.contributorName, 32),
+      showContributor: Boolean(d.showContributor),
       finalConfirmed: Boolean(sub.finalConfirmed),
       confirmedAt: sub.confirmedAt || '',
       adminRemark: sub.adminRemark,
@@ -794,6 +857,7 @@ function createAdminToken(username) {
   const exp = Date.now() + 8 * 60 * 60 * 1000;
   const payload = {
     role: 'admin',
+    scope: 'admin',
     sub: username,
     jti: crypto.randomBytes(12).toString('hex'),
     epoch: getTokenEpoch(),
@@ -813,13 +877,65 @@ function verifyAdminToken(token) {
   if (!safeStrEq(sig, expected)) return null;
   try {
     const data = JSON.parse(Buffer.from(b64, 'base64url').toString('utf8'));
-    if (data.role !== 'admin' || !data.exp || data.exp <= Date.now()) return null;
+    if (data.role !== 'admin' || data.scope !== 'admin' || !data.exp || data.exp <= Date.now()) return null;
     if (revokedJtis.has(data.jti)) return null;
     if (Number(data.epoch) !== getTokenEpoch()) return null;
     return data;
   } catch {
     return null;
   }
+}
+
+function createMemberToken(userObj) {
+  const exp = Date.now() + 7 * 24 * 60 * 60 * 1000;
+  const payload = {
+    role: 'member',
+    scope: 'member',
+    uid: userObj.id,
+    email: userObj.email,
+    jti: crypto.randomBytes(12).toString('hex'),
+    exp
+  };
+  const b64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', TOKEN_SECRET).update(b64).digest('base64url');
+  return { token: `${b64}.${sig}`, expiresAt: toUTC8ISO(exp) };
+}
+
+function verifyMemberToken(token) {
+  if (!token || typeof token !== 'string' || !token.includes('.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [b64, sig] = parts;
+  const expected = crypto.createHmac('sha256', TOKEN_SECRET).update(b64).digest('base64url');
+  if (!safeStrEq(sig, expected)) return null;
+  try {
+    const data = JSON.parse(Buffer.from(b64, 'base64url').toString('utf8'));
+    if (data.role !== 'member' || data.scope !== 'member' || !data.uid || !data.exp || data.exp <= Date.now()) return null;
+    if (revokedJtis.has(data.jti)) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function getAuthenticatedMember(req) {
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  const claims = verifyMemberToken(token);
+  if (!claims) return null;
+  const row = db.prepare('SELECT id, email, display_name, survey_profile_json, survey_completed, updated_at FROM users WHERE id = ?').get(claims.uid);
+  if (!row) return null;
+  let surv = {};
+  try { surv = JSON.parse(row.survey_profile_json || '{}'); } catch (_) {}
+  return {
+    id: row.id,
+    email: row.email,
+    provider: 'email',
+    displayName: row.display_name || '',
+    surveyProfile: surv,
+    surveyCompleted: Boolean(row.survey_completed && surv && surv.role),
+    updatedAt: row.updated_at || ''
+  };
 }
 
 function getCorsHeaders(req, res) {
@@ -834,7 +950,7 @@ function getCorsHeaders(req, res) {
 
   if (sameHostOrigin || CORS_ALLOWED_ORIGINS.has(origin)) {
     headers['Access-Control-Allow-Origin'] = origin;
-    headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
+    headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, OPTIONS';
     headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, Accept';
     headers['Access-Control-Max-Age'] = '600';
     return { headers, allowed: true };
@@ -1036,10 +1152,13 @@ const server = http.createServer(async (req, res) => {
       sendJson(req, res, 429, { ok: false, error: '讀取過於頻繁，請稍候再試。' }, { 'Retry-After': String(rl.retryAfterSec) });
       return;
     }
-    const rows = db.prepare("SELECT public_json FROM places WHERE status = 'approved' ORDER BY rowid ASC").all();
-    const places = rows.map((r) => sanitizePlaceForPublic(JSON.parse(r.public_json)));
     const cfgRow = db.prepare('SELECT config_json FROM site_config WHERE id = 1').get();
     const config = cfgRow ? JSON.parse(cfgRow.config_json) : coreDefaults.defaultConfig;
+    const displayMode = VALID_CONTRIB_MODES.has(config && config.publicContributorDisplayMode)
+      ? config.publicContributorDisplayMode
+      : 'user_choice';
+    const rows = db.prepare("SELECT public_json, internal_json FROM places WHERE status = 'approved' ORDER BY rowid ASC").all();
+    const places = rows.map((r) => sanitizePlaceForPublic(hydratePlaceForAdmin(r), displayMode));
     sendJson(
       req,
       res,
@@ -1078,6 +1197,211 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  /* ----- C2. 一般參與者免費帳號註冊、登入、個人名稱與填答紀錄追蹤 ----- */
+  if (pathname === '/api/public/auth/register' && req.method === 'POST') {
+    const rl = checkRateLimit(`pub_reg:${ipHash}`, 15, 15 * 60 * 1000);
+    if (!rl.allowed) {
+      sendJson(req, res, 429, { ok: false, error: '註冊請求過於頻繁，請稍候再試。' }, { 'Retry-After': String(rl.retryAfterSec) });
+      return;
+    }
+    try {
+      const body = await readJsonBody(req, 16 * 1024);
+      const email = cleanStr(body.email, 120).toLowerCase();
+      const password = String(body.password || '');
+      const displayName = cleanStr(body.displayName, 32);
+      if (!email || !EMAIL_RE.test(email)) {
+        sendJson(req, res, 400, { ok: false, error: '請輸入有效的電子信箱格式。' });
+        return;
+      }
+      if (password.length < 8 || password.length > 128) {
+        sendJson(req, res, 400, { ok: false, error: '密碼長度需為 8 至 128 個字元。' });
+        return;
+      }
+      const dup = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+      if (dup) {
+        sendJson(req, res, 409, { ok: false, error: '此電子信箱已完成註冊，請直接登入。' });
+        return;
+      }
+      const now = nowUTC8ISO();
+      const uid = `usr-${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}`;
+      const pwdHash = createScryptHash(password);
+      db.prepare(`
+        INSERT INTO users (id, email, password_hash, display_name, survey_profile_json, survey_completed, created_at, updated_at)
+        VALUES (?, ?, ?, ?, '{}', 0, ?, ?)
+      `).run(uid, email, pwdHash, displayName, now, now);
+
+      const userObj = { id: uid, email, provider: 'email', displayName, surveyProfile: {}, surveyCompleted: false, updatedAt: now };
+      const issued = createMemberToken(userObj);
+      sendJson(req, res, 200, { ok: true, token: issued.token, expiresAt: issued.expiresAt, user: userObj });
+    } catch (err) {
+      sendJson(req, res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  if (pathname === '/api/public/auth/login' && req.method === 'POST') {
+    const rl = checkRateLimit(`pub_login:${ipHash}`, 10, 15 * 60 * 1000);
+    if (!rl.allowed) {
+      sendJson(req, res, 429, { ok: false, error: '登入錯誤次數過多，請於 15 分鐘後重試。' }, { 'Retry-After': String(rl.retryAfterSec) });
+      return;
+    }
+    try {
+      const body = await readJsonBody(req, 16 * 1024);
+      const email = cleanStr(body.email, 120).toLowerCase();
+      const password = String(body.password || '');
+      const row = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+      if (!row || !verifyScryptHash(password, row.password_hash)) {
+        sendJson(req, res, 401, { ok: false, error: '電子信箱或密碼錯誤。' });
+        return;
+      }
+      rateBuckets.delete(`pub_login:${ipHash}`);
+      let surv = {};
+      try { surv = JSON.parse(row.survey_profile_json || '{}'); } catch (_) {}
+      const userObj = {
+        id: row.id,
+        email: row.email,
+        provider: 'email',
+        displayName: row.display_name || '',
+        surveyProfile: surv,
+        surveyCompleted: Boolean(row.survey_completed && surv && surv.role),
+        updatedAt: row.updated_at || ''
+      };
+      const issued = createMemberToken(userObj);
+      sendJson(req, res, 200, { ok: true, token: issued.token, expiresAt: issued.expiresAt, user: userObj });
+    } catch (err) {
+      sendJson(req, res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  if (pathname === '/api/public/auth/logout' && req.method === 'POST') {
+    const auth = req.headers.authorization || '';
+    const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    const claims = verifyMemberToken(token);
+    if (claims && claims.jti) revokedJtis.set(claims.jti, claims.exp);
+    sendJson(req, res, 200, { ok: true });
+    return;
+  }
+
+  if (pathname === '/api/public/me' && req.method === 'GET') {
+    const member = getAuthenticatedMember(req);
+    if (!member) {
+      sendJson(req, res, 401, { ok: false, error: '請先登入帳號後再查詢個人紀錄。' });
+      return;
+    }
+    const rows = db.prepare(`
+      SELECT * FROM submissions
+      WHERE user_id = ? AND type IN ('place', 'alias', 'note', 'cognition')
+      ORDER BY created_at DESC LIMIT 200
+    `).all(member.id);
+    const submissions = rows.map(rowToSub);
+    sendJson(req, res, 200, { ok: true, user: member, profile: member, submissions }, { 'Cache-Control': 'no-store' });
+    return;
+  }
+
+  if (pathname === '/api/public/me' && req.method === 'PUT') {
+    const member = getAuthenticatedMember(req);
+    if (!member) {
+      sendJson(req, res, 401, { ok: false, error: '請先登入帳號後再更新個人設定。' });
+      return;
+    }
+    try {
+      const body = await readJsonBody(req, 32 * 1024);
+      const now = nowUTC8ISO();
+      const hasDisp = body.displayName != null;
+      const nextDisp = hasDisp ? cleanStr(body.displayName, 32) : member.displayName;
+      const hasSurv = body.surveyProfile != null && typeof body.surveyProfile === 'object';
+      const nextSurv = hasSurv ? sanitizeProfile(body.surveyProfile) : member.surveyProfile;
+      const nextSurvDone = hasSurv ? Boolean(nextSurv && nextSurv.role) : member.surveyCompleted;
+
+      let placesTouched = false;
+      let rev = getRev();
+      inTransaction(() => {
+        db.prepare(`
+          UPDATE users
+          SET display_name = ?, survey_profile_json = ?, survey_completed = ?, updated_at = ?
+          WHERE id = ?
+        `).run(nextDisp, JSON.stringify(nextSurv || {}), nextSurvDone ? 1 : 0, now, member.id);
+
+        if (hasDisp) {
+          const pendPlaces = db.prepare("SELECT id, data_json FROM submissions WHERE user_id = ? AND type = 'place' AND status = 'pending'").all(member.id);
+          for (const pr of pendPlaces) {
+            let d = {};
+            try { d = JSON.parse(pr.data_json || '{}'); } catch (_) {}
+            d.contributorName = nextDisp;
+            db.prepare('UPDATE submissions SET data_json = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(d), now, pr.id);
+          }
+
+          const allPlaces = db.prepare('SELECT id, public_json, internal_json FROM places').all();
+          const mode = getCurrentContributorDisplayMode();
+          for (const r of allPlaces) {
+            const hp = hydratePlaceForAdmin(r);
+            if (hp.contributorUserId === member.id) {
+              hp.contributorName = nextDisp;
+              hp.updatedAt = now;
+              savePlaceRow(hp, mode);
+              placesTouched = true;
+            }
+          }
+        }
+        rev = bumpRev();
+      });
+
+      if (placesTouched) {
+        broadcastPublic('sync', { rev, updatedAt: now });
+        broadcastAdmin('sync', { rev, updatedAt: now });
+      }
+      const nextUser = {
+        id: member.id,
+        email: member.email,
+        provider: 'email',
+        displayName: nextDisp,
+        surveyProfile: nextSurv || {},
+        surveyCompleted: nextSurvDone,
+        updatedAt: now
+      };
+      sendJson(req, res, 200, { ok: true, user: nextUser, profile: nextUser, updatedAt: now, rev });
+    } catch (err) {
+      sendJson(req, res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  if (pathname === '/api/public/claim-session' && req.method === 'POST') {
+    const member = getAuthenticatedMember(req);
+    if (!member) {
+      sendJson(req, res, 401, { ok: false, error: '請先登入帳號。' });
+      return;
+    }
+    try {
+      const body = await readJsonBody(req, 8 * 1024);
+      const sid = validateSessionId(body.sessionId);
+      if (!sid) {
+        sendJson(req, res, 400, { ok: false, error: '工作階段識別碼無效。' });
+        return;
+      }
+      const now = nowUTC8ISO();
+      let claimed = 0;
+      inTransaction(() => {
+        const resUp = db.prepare('UPDATE submissions SET user_id = ?, updated_at = ? WHERE session_id = ? AND user_id IS NULL').run(member.id, now, sid);
+        claimed = Number(resUp && resUp.changes) || 0;
+        if (member.displayName) {
+          const pend = db.prepare("SELECT id, data_json FROM submissions WHERE user_id = ? AND session_id = ? AND type = 'place' AND status = 'pending'").all(member.id, sid);
+          for (const pr of pend) {
+            let d = {};
+            try { d = JSON.parse(pr.data_json || '{}'); } catch (_) {}
+            d.contributorName = member.displayName;
+            db.prepare('UPDATE submissions SET data_json = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(d), now, pr.id);
+          }
+        }
+      });
+      sendJson(req, res, 200, { ok: true, claimed });
+    } catch (err) {
+      sendJson(req, res, err.statusCode || 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
   /* ----- D. 受訪者基本背景問卷寫入 ----- */
   if (pathname === '/api/public/survey' && req.method === 'POST') {
     const rl = checkRateLimit(`pub_post:${ipHash}`, 45, 10 * 60 * 1000);
@@ -1096,6 +1420,7 @@ const server = http.createServer(async (req, res) => {
         sendJson(req, res, 400, { ok: false, error: '工作階段識別碼無效。' });
         return;
       }
+      const member = getAuthenticatedMember(req);
       const profile = sanitizeProfile(body.profile || body.respondent);
       if (!VALID_ROLES.has(profile.role)) {
         sendJson(req, res, 400, { ok: false, error: '填答者身分別無效。' });
@@ -1106,19 +1431,20 @@ const server = http.createServer(async (req, res) => {
       let rev = 0;
 
       inTransaction(() => {
-        const prev = db.prepare('SELECT created_at, final_confirmed, confirmed_at, checkout_json FROM submissions WHERE id = ?').get(surveyId);
+        const prev = db.prepare('SELECT created_at, final_confirmed, confirmed_at, checkout_json, user_id FROM submissions WHERE id = ?').get(surveyId);
         const finalConfirmed = prev ? Boolean(prev.final_confirmed) : false;
         const checkoutMeta = prev && prev.checkout_json ? JSON.parse(prev.checkout_json) : null;
         const remark = formatAdminRemark({ finalConfirmed, checkoutMeta });
         db.prepare(`
           INSERT INTO submissions (
             id, type, status, session_id, place_id, profile_json, data_json,
-            final_confirmed, confirmed_at, checkout_json, admin_remark, created_at, updated_at
-          ) VALUES (?, 'survey', 'recorded', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
+            final_confirmed, confirmed_at, checkout_json, admin_remark, user_id, created_at, updated_at
+          ) VALUES (?, 'survey', 'recorded', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
             profile_json = excluded.profile_json,
             data_json = excluded.data_json,
             admin_remark = excluded.admin_remark,
+            user_id = COALESCE(submissions.user_id, excluded.user_id),
             updated_at = excluded.updated_at
         `).run(
           surveyId,
@@ -1129,9 +1455,14 @@ const server = http.createServer(async (req, res) => {
           (prev && prev.confirmed_at) || '',
           prev && prev.checkout_json ? prev.checkout_json : null,
           remark,
+          member ? member.id : (prev && prev.user_id) || null,
           (prev && prev.created_at) || now,
           now
         );
+        if (member) {
+          db.prepare('UPDATE users SET survey_profile_json = ?, survey_completed = 1, updated_at = ? WHERE id = ?')
+            .run(JSON.stringify(profile), now, member.id);
+        }
         rev = bumpRev();
       });
 
@@ -1157,8 +1488,9 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const now = nowUTC8ISO();
+      const member = getAuthenticatedMember(req);
 
-      // Update existing pending submission (place | alias | note | cognition; requires matching editToken)
+      // Update existing pending submission (place | alias | note | cognition; requires editToken OR owner member JWT)
       if (body.subId) {
         const subId = cleanStr(body.subId, 80);
         const editToken = cleanStr(body.editToken, 128);
@@ -1171,7 +1503,9 @@ const server = http.createServer(async (req, res) => {
           sendJson(req, res, 409, { ok: false, error: '此筆紀錄已完成審核，無法由公開前台修改。' });
           return;
         }
-        if (!editToken || !existing.edit_token_hash || !safeStrEq(sha256Hex(editToken), existing.edit_token_hash)) {
+        const tokenAuthorized = Boolean(editToken && existing.edit_token_hash && safeStrEq(sha256Hex(editToken), existing.edit_token_hash));
+        const memberAuthorized = Boolean(member && existing.user_id && existing.user_id === member.id);
+        if (!tokenAuthorized && !memberAuthorized) {
           sendJson(req, res, 403, { ok: false, error: '編輯權限驗證失敗。' });
           return;
         }
@@ -1248,6 +1582,12 @@ const server = http.createServer(async (req, res) => {
           const nextUsage = VALID_USAGE.has(patch.usage)
             ? patch.usage
             : (nextCogn === 'passive' ? 'passive' : (prevData.usage || 'active'));
+          const contribName = member
+            ? (member.displayName || cleanStr(patch.contributorName, 32) || cleanStr(prevData.contributorName, 32))
+            : cleanStr(prevData.contributorName, 32);
+          const showContrib = (member || existing.user_id)
+            ? (patch.showContributor != null ? Boolean(patch.showContributor) : Boolean(prevData.showContributor))
+            : false;
           nextData = Object.assign({}, prevData, {
             name,
             mainName: parsedPl.mainName,
@@ -1258,11 +1598,13 @@ const server = http.createServer(async (req, res) => {
             aliases,
             township: cleanStr(patch.township, 32) || prevData.township || detectTownship(lat, lon),
             category: cleanStr(patch.category, 40) || prevData.category || '其他地景或地標',
-            system: cleanStr(patch.system, 40) || prevData.system || '群眾外包新增點位',
+            system: '群眾外包新增點位',
             lat: Number(lat.toFixed(6)),
             lon: Number(lon.toFixed(6)),
             desc: nextDesc,
-            intro: nextDesc
+            intro: nextDesc,
+            contributorName: contribName,
+            showContributor: showContrib
           });
         } else {
           sendJson(req, res, 400, { ok: false, error: '此紀錄類型不支援公開編輯。' });
@@ -1339,11 +1681,13 @@ const server = http.createServer(async (req, res) => {
           aliases,
           township: cleanStr(rawData.township, 32) || detectTownship(lat, lon),
           category: cleanStr(rawData.category, 40) || '其他地景或地標',
-          system: cleanStr(rawData.system, 40) || '群眾外包新增點位',
+          system: '群眾外包新增點位',
           lat: Number(lat.toFixed(6)),
           lon: Number(lon.toFixed(6)),
           desc: descTxt,
-          intro: descTxt
+          intro: descTxt,
+          contributorName: member ? (member.displayName || cleanStr(rawData.contributorName, 32)) : '',
+          showContributor: Boolean(member && rawData.showContributor)
         };
       } else {
         if (!placeId) {
@@ -1409,8 +1753,8 @@ const server = http.createServer(async (req, res) => {
           INSERT INTO submissions (
             id, type, status, session_id, place_id, profile_json, data_json,
             final_confirmed, confirmed_at, checkout_json, admin_remark,
-            edit_token_hash, created_at, updated_at
-          ) VALUES (?, ?, 'pending', ?, ?, ?, ?, 0, '', NULL, ?, ?, ?, ?)
+            edit_token_hash, user_id, created_at, updated_at
+          ) VALUES (?, ?, 'pending', ?, ?, ?, ?, 0, '', NULL, ?, ?, ?, ?, ?)
         `).run(
           subId,
           type,
@@ -1420,6 +1764,7 @@ const server = http.createServer(async (req, res) => {
           JSON.stringify(cleanData),
           remark,
           editTokenHash,
+          member ? member.id : null,
           now,
           now
         );
@@ -1461,6 +1806,7 @@ const server = http.createServer(async (req, res) => {
         sendJson(req, res, 400, { ok: false, error: '工作階段識別碼無效。' });
         return;
       }
+      const member = getAuthenticatedMember(req);
       const leaveContact = Boolean(body.leaveContact);
       const contactName = leaveContact ? cleanStr(body.contactName, 80) : '';
       const email = leaveContact ? cleanStr(body.email, 120) : '';
@@ -1506,8 +1852,8 @@ const server = http.createServer(async (req, res) => {
         db.prepare(`
           INSERT INTO submissions (
             id, type, status, session_id, place_id, profile_json, data_json,
-            final_confirmed, confirmed_at, checkout_json, admin_remark, created_at, updated_at
-          ) VALUES (?, 'checkout', 'recorded', ?, NULL, ?, ?, 1, ?, ?, ?, ?, ?)
+            final_confirmed, confirmed_at, checkout_json, admin_remark, user_id, created_at, updated_at
+          ) VALUES (?, 'checkout', 'recorded', ?, NULL, ?, ?, 1, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
             profile_json = excluded.profile_json,
             data_json = excluded.data_json,
@@ -1515,6 +1861,7 @@ const server = http.createServer(async (req, res) => {
             confirmed_at = excluded.confirmed_at,
             checkout_json = excluded.checkout_json,
             admin_remark = excluded.admin_remark,
+            user_id = COALESCE(submissions.user_id, excluded.user_id),
             updated_at = excluded.updated_at
         `).run(
           checkoutId,
@@ -1524,15 +1871,17 @@ const server = http.createServer(async (req, res) => {
           now,
           JSON.stringify(checkoutMeta),
           remark,
+          member ? member.id : null,
           (prev && prev.created_at) || now,
           now
         );
 
         db.prepare(`
           UPDATE submissions
-          SET final_confirmed = 1, confirmed_at = ?, checkout_json = ?, admin_remark = ?
+          SET final_confirmed = 1, confirmed_at = ?, checkout_json = ?, admin_remark = ?,
+              user_id = COALESCE(user_id, ?)
           WHERE session_id = ? AND id != ?
-        `).run(now, JSON.stringify(checkoutMeta), remark, sid, checkoutId);
+        `).run(now, JSON.stringify(checkoutMeta), remark, member ? member.id : null, sid, checkoutId);
 
         rev = bumpRev();
       });
@@ -1917,14 +2266,22 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req, 512 * 1024);
       const nextCfg = body.reset
-        ? coreDefaults.defaultConfig
+        ? Object.assign({}, coreDefaults.defaultConfig)
         : Object.assign({}, coreDefaults.defaultConfig, body.config || {});
+      if (!VALID_CONTRIB_MODES.has(nextCfg.publicContributorDisplayMode)) {
+        nextCfg.publicContributorDisplayMode = 'user_choice';
+      }
       const now = nowUTC8ISO();
       let rev = 0;
       inTransaction(() => {
         db.prepare('UPDATE site_config SET config_json = ?, updated_at = ? WHERE id = 1').run(JSON.stringify(nextCfg), now);
+        const allPlaceRows = db.prepare('SELECT id, public_json, internal_json FROM places').all();
+        for (const r of allPlaceRows) {
+          const hp = hydratePlaceForAdmin(r);
+          savePlaceRow(hp, nextCfg.publicContributorDisplayMode);
+        }
         rev = bumpRev();
-        logAudit(claims.sub, body.reset ? 'config_reset' : 'config_update', 'site_config', body.reset ? '還原預設系統文案' : '更新系統文案與調查參數');
+        logAudit(claims.sub, body.reset ? 'config_reset' : 'config_update', 'site_config', body.reset ? '還原預設系統文案' : `更新系統文案與公開顯示原則（${nextCfg.publicContributorDisplayMode}）`);
       });
       broadcastPublic('sync', { rev, updatedAt: now });
       broadcastAdmin('sync', { rev, updatedAt: now });

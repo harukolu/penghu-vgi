@@ -272,6 +272,7 @@
     defaultJpgLegendTitle: '圖例',
     defaultJpgFooterSource: '資料來源：交通部觀光署澎湖國家風景區管理處、澎湖活地名 VGI 調查計畫',
     defaultJpgFooterAuthor: '製圖單位：澎湖活地名 VGI 研究團隊',
+    publicContributorDisplayMode: 'user_choice',
     autoShowTour: true,
     roles: JSON.parse(JSON.stringify(DEFAULT_ROLES)),
     tourSteps: [
@@ -594,8 +595,21 @@
     return p;
   }
 
-  function sanitizePlaceForPublic(raw) {
+  function resolvePublicContributorName(raw, displayMode) {
+    if (!raw) return '';
+    const isCrowd = raw.source === 'crowd' || raw.source === 'user' || String(raw.id || '').startsWith('crowd-');
+    if (!isCrowd || displayMode === 'all_anonymous') return '';
+    const rawName = String(raw.contributorName || '').trim();
+    if (rawName) {
+      if (displayMode === 'all_named') return rawName;
+      return raw.showContributor !== false ? rawName : '';
+    }
+    return String(raw.publicContributorName || '').trim();
+  }
+
+  function sanitizePlaceForPublic(raw, displayMode) {
     const p = JSON.parse(JSON.stringify(raw || {}));
+    const pubContrib = resolvePublicContributorName(raw, displayMode || 'user_choice');
     delete p.createdByProfile;
     delete p.sessionId;
     delete p.subId;
@@ -603,6 +617,11 @@
     delete p.finalConfirmed;
     delete p.adminRemark;
     delete p._appliedCognitions;
+    delete p.contributorUserId;
+    delete p.contributorName;
+    delete p.showContributor;
+    if (pubContrib) p.publicContributorName = pubContrib;
+    else delete p.publicContributorName;
 
     p.aliases = Array.isArray(p.aliases)
       ? p.aliases.map((a) => ({
@@ -640,6 +659,9 @@
       createdByProfile: p.createdByProfile || null,
       sessionId: p.sessionId || null,
       subId: p.subId || null,
+      contributorUserId: p.contributorUserId || null,
+      contributorName: p.contributorName || '',
+      showContributor: p.showContributor !== false,
       confirmedAt: p.confirmedAt || '',
       finalConfirmed: Boolean(p.finalConfirmed),
       adminRemark: p.adminRemark || '',
@@ -670,7 +692,7 @@
     return meta;
   }
 
-  function syncSubmissionToPlaces(places, sub) {
+  function syncSubmissionToPlaces(places, sub, displayMode) {
     if (!Array.isArray(places) || !sub || sub.type === 'checkout' || sub.type === 'survey') return false;
     const role = (sub.profile && sub.profile.role) || 'other';
     const isApproved = sub.status === 'approved';
@@ -680,6 +702,13 @@
       const d = sub.data || {};
       const pid = sub.placeId || `crowd-${sub.id}`;
       sub.placeId = pid;
+      const contribUserId = sub.userId || null;
+      const contribName = String(d.contributorName || '').trim().slice(0, 32);
+      const showContrib = d.showContributor !== false;
+      const pubContribName = resolvePublicContributorName(
+        { source: 'crowd', contributorName: contribName, showContributor: showContrib },
+        displayMode || 'user_choice'
+      );
       const idx = places.findIndex((p) => p.id === pid);
 
       if (!isApproved) {
@@ -693,6 +722,11 @@
         pl.finalConfirmed = Boolean(sub.finalConfirmed);
         if (sub.confirmedAt) pl.confirmedAt = sub.confirmedAt;
         pl.adminRemark = sub.adminRemark;
+        if (contribUserId) pl.contributorUserId = contribUserId;
+        pl.contributorName = contribName;
+        pl.showContributor = showContrib;
+        if (pubContribName) pl.publicContributorName = pubContribName;
+        else delete pl.publicContributorName;
         (pl.aliases || []).forEach((a) => {
           if (!a.sessionId || a.sessionId === sub.sessionId) {
             a.finalConfirmed = Boolean(sub.finalConfirmed);
@@ -774,6 +808,10 @@
         counts: { resident: 0, tourist: 0, scholar: 0, other: 0, [role]: 1 },
         knowledge: { active: pc === 'active' ? 1 : 0, passive: pc === 'passive' ? 1 : 0, unknown: pc === 'unknown' ? 1 : 0 },
         createdByProfile: sub.profile || {},
+        contributorUserId: contribUserId,
+        contributorName: contribName,
+        showContributor: showContrib,
+        publicContributorName: pubContribName,
         createdAt: sub.createdAt,
         updatedAt: nowISO()
       });
@@ -1001,6 +1039,23 @@
   const K_ADMIN_TOKEN = 'phvgi.prod.adminToken';
   const K_ADMIN_USER = 'phvgi.prod.adminUser';
   const K_ADMIN_EXP = 'phvgi.prod.adminExp';
+  const K_USER_AUTH = 'phvgi.prod.userAuth.v1';
+  const K_PKCE_VERIFIER = 'phvgi.prod.pkceVerifier.v1';
+  const K_ANON_PROFILE = 'phvgi.prod.anonSurvey.v1';
+
+  function locGet(k) {
+    try { return root.localStorage ? root.localStorage.getItem(k) || '' : ''; } catch { return ''; }
+  }
+  function locSet(k, v) {
+    try { if (root.localStorage) root.localStorage.setItem(k, String(v)); } catch {}
+  }
+  function locDel(k) {
+    try {
+      if (root.localStorage && typeof root.localStorage.removeItem === 'function') {
+        root.localStorage.removeItem(k);
+      }
+    } catch {}
+  }
 
   function sessGet(k) {
     try { return root.sessionStorage ? root.sessionStorage.getItem(k) || '' : ''; } catch { return ''; }
@@ -1029,6 +1084,14 @@
     adminUser: '',
     adminToken: '',
     adminExpiresAt: '',
+    userToken: '',
+    userRefreshToken: '',
+    userExpiresAt: 0,
+    userProfile: null,
+    myAccountSubs: [],
+    authError: '',
+    lastError: '',
+    _justLoggedInViaAuth: false,
     _role: 'public',
     _listeners: new Set(),
     _sse: null,
@@ -1055,14 +1118,22 @@
       return `${base}${restPath}`;
     },
 
-    _supaHeaders(useAdmin) {
+    _publicApiHeaders() {
+      const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+      if (this.userToken) headers.Authorization = `Bearer ${this.userToken}`;
+      return headers;
+    },
+
+    _supaHeaders(authRole) {
       const anon = (this._cfg().supabaseAnonKey || '').trim();
       const headers = {
         apikey: anon,
         'Content-Type': 'application/json'
       };
-      if (useAdmin && this.adminToken) {
+      if ((authRole === true || authRole === 'admin') && this.adminToken) {
         headers.Authorization = `Bearer ${this.adminToken}`;
+      } else if (authRole === 'user' && this.userToken) {
+        headers.Authorization = `Bearer ${this.userToken}`;
       } else if (anon.startsWith('eyJ')) {
         headers.Authorization = `Bearer ${anon}`;
       }
@@ -1120,6 +1191,8 @@
       await this._detectBackend();
 
       if (this._role === 'public') {
+        this._restoreUserSession();
+        await this._handleSupabaseOAuthCallback();
         await this.pullPublicBootstrap();
         this._setupPublicRealtime();
         if (typeof root.addEventListener === 'function') {
@@ -1436,6 +1509,9 @@
               if (intl.createdByProfile) p.createdByProfile = intl.createdByProfile;
               if (intl.sessionId) p.sessionId = intl.sessionId;
               if (intl.subId) p.subId = intl.subId;
+              if (intl.contributorUserId) p.contributorUserId = intl.contributorUserId;
+              if (intl.contributorName) p.contributorName = intl.contributorName;
+              if (typeof intl.showContributor === 'boolean') p.showContributor = intl.showContributor;
               if (intl.confirmedAt) p.confirmedAt = intl.confirmedAt;
               if (intl.finalConfirmed) p.finalConfirmed = intl.finalConfirmed;
               if (intl.adminRemark) p.adminRemark = intl.adminRemark;
@@ -1452,6 +1528,7 @@
             status: r.status,
             sessionId: r.session_id,
             placeId: r.place_id,
+            userId: r.user_id || null,
             profile: r.profile_json || {},
             data: r.data_json || {},
             finalConfirmed: Boolean(r.final_confirmed),
@@ -1699,12 +1776,13 @@
     },
 
     async submitRespondentSurvey(profile, sessionId, honeypot) {
+      if (this.userToken) await this.ensureValidUserToken();
       const sid = sessionId || (profile && profile.id) || uid('sess');
       const op = async () => {
         if (this.backendMode === 'api') {
           const r = await fetch(this._apiUrl('/api/public/survey'), {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            headers: this._publicApiHeaders(),
             body: JSON.stringify({ sessionId: sid, profile, hp_website: honeypot || '' })
           });
           const data = await r.json().catch(() => ({}));
@@ -1713,7 +1791,7 @@
         if (this.backendMode === 'supabase') {
           const r = await fetch(this._supaUrl('/rest/v1/rpc/submit_vgi_survey'), {
             method: 'POST',
-            headers: this._supaHeaders(false),
+            headers: this._supaHeaders('user'),
             body: JSON.stringify({ p_session_id: sid, p_profile: profile || {}, p_honeypot: honeypot || '' })
           });
           const data = await r.json().catch(() => ({}));
@@ -1721,16 +1799,23 @@
         }
         return { ok: false, status: 503, error: '尚未設定正式後端連線。' };
       };
-      return this._sendWithRetry(op, { queueable: true });
+      const res = await this._sendWithRetry(op, { queueable: true });
+      if (res && res.ok && this.isUserAuthenticated()) {
+        this.userProfile.surveyProfile = JSON.parse(JSON.stringify(profile || {}));
+        this.userProfile.surveyCompleted = true;
+        this._persistUserSession(this.userToken, this.userRefreshToken, this.userExpiresAt, this.userProfile);
+      }
+      return res;
     },
 
     async submitForReview(type, data, profile, placeId, sessionId, honeypot) {
+      if (this.userToken) await this.ensureValidUserToken();
       const sid = sessionId || (profile && profile.id) || uid('sess');
       const op = async () => {
         if (this.backendMode === 'api') {
           const r = await fetch(this._apiUrl('/api/public/submit'), {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            headers: this._publicApiHeaders(),
             body: JSON.stringify({ type, data, profile, placeId, sessionId: sid, hp_website: honeypot || '' })
           });
           const j = await r.json().catch(() => ({}));
@@ -1739,7 +1824,7 @@
         if (this.backendMode === 'supabase') {
           const r = await fetch(this._supaUrl('/rest/v1/rpc/submit_vgi_entry'), {
             method: 'POST',
-            headers: this._supaHeaders(false),
+            headers: this._supaHeaders('user'),
             body: JSON.stringify({
               p_sub_id: null,
               p_edit_token: null,
@@ -1768,6 +1853,7 @@
         type,
         status: 'pending',
         sessionId: sid,
+        userId: (this.userProfile && this.userProfile.id) || null,
         createdAt,
         updatedAt: (res && res.updatedAt) || createdAt,
         finalConfirmed: false,
@@ -1780,12 +1866,21 @@
       };
       if (item.synced) {
         this.subs.push(item);
+        if (this.isUserAuthenticated()) {
+          this.myAccountSubs = this.myAccountSubs || [];
+          if (!this.myAccountSubs.some((x) => x.id === item.id)) {
+            this.myAccountSubs.unshift(JSON.parse(JSON.stringify(item)));
+          }
+        }
       }
       return item;
     },
 
     async updateSubmissionData(subId, dataPatch, honeypot) {
-      const item = this.subs.find((s) => s.id === subId && s.status === 'pending');
+      if (this.userToken) await this.ensureValidUserToken();
+      const item =
+        this.subs.find((s) => s.id === subId && s.status === 'pending') ||
+        (this.myAccountSubs || []).find((s) => s.id === subId && s.status === 'pending');
       if (!item) {
         this.lastError = '找不到可編輯的待審核紀錄（可能已由後台審核）。';
         return null;
@@ -1796,7 +1891,7 @@
         if (this.backendMode === 'api') {
           const r = await fetch(this._apiUrl('/api/public/submit'), {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            headers: this._publicApiHeaders(),
             body: JSON.stringify({ subId, editToken, data: dataPatch, hp_website: honeypot || '' })
           });
           return r.json().catch(() => ({ ok: false, error: '解析伺服器回應失敗' }));
@@ -1804,7 +1899,7 @@
         if (this.backendMode === 'supabase') {
           const r = await fetch(this._supaUrl('/rest/v1/rpc/submit_vgi_entry'), {
             method: 'POST',
-            headers: this._supaHeaders(false),
+            headers: this._supaHeaders('user'),
             body: JSON.stringify({
               p_sub_id: subId,
               p_edit_token: editToken,
@@ -1820,10 +1915,19 @@
       const res = await this._sendWithRetry(op, { queueable: false });
       if (res && res.ok) {
         const merged = (res.data && typeof res.data === 'object') ? res.data : (dataPatch || {});
-        item.data = Object.assign({}, item.data || {}, merged);
-        item.updatedAt = res.updatedAt || nowISO();
-        item.finalConfirmed = false;
-        item.adminRemark = formatAdminRemark(item);
+        const nextUpdatedAt = res.updatedAt || nowISO();
+        const applyUpdate = (target) => {
+          if (!target) return;
+          target.data = Object.assign({}, target.data || {}, merged);
+          target.updatedAt = nextUpdatedAt;
+          target.finalConfirmed = false;
+          target.adminRemark = formatAdminRemark(target);
+        };
+        applyUpdate(item);
+        const subMatch = this.subs.find((s) => s.id === subId);
+        if (subMatch && subMatch !== item) applyUpdate(subMatch);
+        const accMatch = (this.myAccountSubs || []).find((s) => s.id === subId);
+        if (accMatch && accMatch !== item) applyUpdate(accMatch);
         return item;
       }
       this.lastError = (res && res.error) || '更新未能成功同步，請稍後重試。';
@@ -1832,12 +1936,13 @@
 
     async submitSessionCheckout(payload) {
       await this.flushOutbox();
+      if (this.userToken) await this.ensureValidUserToken();
       const sid = payload.sessionId || (payload.profile && payload.profile.id) || uid('sess');
       const op = async () => {
         if (this.backendMode === 'api') {
           const r = await fetch(this._apiUrl('/api/public/checkout'), {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            headers: this._publicApiHeaders(),
             body: JSON.stringify({
               sessionId: sid,
               profile: payload.profile || {},
@@ -1856,7 +1961,7 @@
         if (this.backendMode === 'supabase') {
           const r = await fetch(this._supaUrl('/rest/v1/rpc/submit_vgi_checkout'), {
             method: 'POST',
-            headers: this._supaHeaders(false),
+            headers: this._supaHeaders('user'),
             body: JSON.stringify({
               p_session_id: sid,
               p_profile: payload.profile || {},
@@ -1886,7 +1991,10 @@
         });
         return dr.ok;
       }
-      const pub = sanitizePlaceForPublic(fullPlace);
+      const pub = sanitizePlaceForPublic(
+        fullPlace,
+        (this.config && this.config.publicContributorDisplayMode) || 'user_choice'
+      );
       const intl = extractInternalMeta(fullPlace);
       const ts = pub.updatedAt || nowISO();
       const pr = await fetch(this._supaUrl('/rest/v1/vgi_places'), {
@@ -1933,7 +2041,11 @@
           s.reviewNote = action === 'approve' ? '' : (reason || '研究管理端退回不予入庫');
           s.reviewedAt = now;
           const hadPlace = Boolean(s.placeId && this.findPlace(s.placeId));
-          syncSubmissionInDbClientHelper(this.places, s);
+          syncSubmissionInDbClientHelper(
+            this.places,
+            s,
+            (this.config && this.config.publicContributorDisplayMode) || 'user_choice'
+          );
           const pl = s.placeId ? this.findPlace(s.placeId) : null;
           if (pl) await this._upsertSupabasePlace(pl, false);
           else if (s.type === 'place' && hadPlace) await this._upsertSupabasePlace({ id: s.placeId }, true);
@@ -2146,6 +2258,9 @@
 
     async saveSiteConfig(newCfg) {
       const nextCfg = Object.assign(JSON.parse(JSON.stringify(DEFAULT_SITE_CONFIG)), newCfg || {});
+      if (!['user_choice', 'all_named', 'all_anonymous'].includes(nextCfg.publicContributorDisplayMode)) {
+        nextCfg.publicContributorDisplayMode = 'user_choice';
+      }
       this.config = nextCfg;
       if (this.backendMode === 'api') {
         const r = await fetch(this._apiUrl('/api/admin/config'), {
@@ -2160,7 +2275,27 @@
           headers: Object.assign({}, this._supaHeaders(true), { Prefer: 'resolution=merge-duplicates' }),
           body: JSON.stringify({ id: 1, config_json: nextCfg, updated_at: nowISO() })
         });
+        await this.applyContributorDisplayMode(nextCfg.publicContributorDisplayMode);
       }
+    },
+
+    async applyContributorDisplayMode(mode) {
+      const m = ['user_choice', 'all_named', 'all_anonymous'].includes(mode) ? mode : 'user_choice';
+      if (this.backendMode === 'supabase') {
+        try {
+          const r = await fetch(this._supaUrl('/rest/v1/rpc/apply_contributor_display_mode'), {
+            method: 'POST',
+            headers: this._supaHeaders(true),
+            body: JSON.stringify({ p_mode: m })
+          });
+          if (r.ok) {
+            await this.pullAdminState(true);
+            return await r.json().catch(() => ({ ok: true }));
+          }
+        } catch (_) {}
+        return { ok: false };
+      }
+      return { ok: true, mode: m };
     },
 
     async resetSiteConfig() {
@@ -2176,6 +2311,559 @@
       } else if (this.backendMode === 'supabase') {
         await this.saveSiteConfig(nextCfg);
       }
+    },
+
+    /* ----- 一般參與者免費帳號驗證（Google OAuth PKCE / Email）與問卷快取 ----- */
+    isUserAuthenticated() {
+      return Boolean(this.userToken && this.userProfile && this.userProfile.id);
+    },
+
+    saveAnonSurveyCache(profile) {
+      if (!profile || !profile.role) return;
+      locSet(K_ANON_PROFILE, JSON.stringify(profile));
+    },
+
+    loadAnonSurveyCache() {
+      const raw = locGet(K_ANON_PROFILE);
+      if (!raw) return null;
+      try {
+        const parsed = JSON.parse(raw);
+        return parsed && parsed.role ? parsed : null;
+      } catch {
+        return null;
+      }
+    },
+
+    clearAnonSurveyCache() {
+      locDel(K_ANON_PROFILE);
+    },
+
+    _persistUserSession(token, refreshToken, expiresAtEpochSec, userObj) {
+      this.userToken = String(token || '');
+      this.userRefreshToken = String(refreshToken || this.userRefreshToken || '');
+      this.userExpiresAt = Number(expiresAtEpochSec) || Math.floor(Date.now() / 1000) + 3600;
+      if (userObj) {
+        this.userProfile = Object.assign(
+          {
+            id: '',
+            email: '',
+            provider: 'email',
+            displayName: '',
+            surveyProfile: {},
+            surveyCompleted: false
+          },
+          this.userProfile || {},
+          userObj
+        );
+      }
+      locSet(
+        K_USER_AUTH,
+        JSON.stringify({
+          token: this.userToken,
+          refreshToken: this.userRefreshToken,
+          expiresAt: this.userExpiresAt,
+          userProfile: this.userProfile
+        })
+      );
+    },
+
+    _restoreUserSession() {
+      const raw = locGet(K_USER_AUTH);
+      if (!raw) return false;
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || !parsed.token || !parsed.userProfile || !parsed.userProfile.id) return false;
+        this.userToken = parsed.token;
+        this.userRefreshToken = parsed.refreshToken || '';
+        this.userExpiresAt = Number(parsed.expiresAt) || 0;
+        this.userProfile = parsed.userProfile;
+        return true;
+      } catch {
+        return false;
+      }
+    },
+
+    _clearUserSession() {
+      this.userToken = '';
+      this.userRefreshToken = '';
+      this.userExpiresAt = 0;
+      this.userProfile = null;
+      this.myAccountSubs = [];
+      this.authError = '';
+      locDel(K_USER_AUTH);
+      locDel(K_PKCE_VERIFIER);
+    },
+
+    async ensureValidUserToken() {
+      if (!this.userToken) return false;
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (this.userExpiresAt && this.userExpiresAt - nowSec > 90) return true;
+      if (this.backendMode !== 'supabase' || !this.userRefreshToken) {
+        return !this.userExpiresAt || this.userExpiresAt > nowSec;
+      }
+      try {
+        const r = await fetch(this._supaUrl('/auth/v1/token?grant_type=refresh_token'), {
+          method: 'POST',
+          headers: {
+            apikey: (this._cfg().supabaseAnonKey || '').trim(),
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ refresh_token: this.userRefreshToken })
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || !j.access_token) {
+          this._clearUserSession();
+          return false;
+        }
+        const meta = (j.user && j.user.user_metadata) || {};
+        this._persistUserSession(j.access_token, j.refresh_token || this.userRefreshToken, j.expires_at || (nowSec + (Number(j.expires_in) || 3600)), {
+          id: (j.user && j.user.id) || (this.userProfile && this.userProfile.id) || '',
+          email: (j.user && j.user.email) || (this.userProfile && this.userProfile.email) || '',
+          provider: (j.user && j.user.app_metadata && j.user.app_metadata.provider) || meta.provider || 'email'
+        });
+        return true;
+      } catch {
+        return this.userExpiresAt > nowSec;
+      }
+    },
+
+    async _handleSupabaseOAuthCallback() {
+      if (this.backendMode !== 'supabase' || !root.location) return;
+      const href = String(root.location.href || '');
+      const cleanUrl = () => {
+        try {
+          if (root.history && typeof root.history.replaceState === 'function') {
+            root.history.replaceState({}, document.title || '', `${root.location.origin}${root.location.pathname}`);
+          }
+        } catch (_) {}
+      };
+      try {
+        const u = new URL(href);
+        const errDesc = u.searchParams.get('error_description') || u.searchParams.get('error');
+        if (errDesc) {
+          this.authError = decodeURIComponent(errDesc.replace(/\+/g, ' '));
+          cleanUrl();
+          return;
+        }
+        const code = u.searchParams.get('code');
+        if (code) {
+          const verifier = locGet(K_PKCE_VERIFIER);
+          locDel(K_PKCE_VERIFIER);
+          const bodyObj = verifier ? { auth_code: code, code_verifier: verifier } : { auth_code: code };
+          const r = await fetch(this._supaUrl('/auth/v1/token?grant_type=pkce'), {
+            method: 'POST',
+            headers: {
+              apikey: (this._cfg().supabaseAnonKey || '').trim(),
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(bodyObj)
+          });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok || !j.access_token) {
+            this.authError = (j && (j.error_description || j.msg || j.message || j.error)) || '第三方登入授權驗證失敗，請重試。';
+            cleanUrl();
+            return;
+          }
+          const usr = j.user || {};
+          const meta = usr.user_metadata || {};
+          this._persistUserSession(
+            j.access_token,
+            j.refresh_token,
+            j.expires_at || (Math.floor(Date.now() / 1000) + (Number(j.expires_in) || 3600)),
+            {
+              id: usr.id || '',
+              email: usr.email || '',
+              provider: (usr.app_metadata && usr.app_metadata.provider) || 'google',
+              displayName: String(meta.full_name || meta.name || '').trim().slice(0, 32)
+            }
+          );
+          this._justLoggedInViaAuth = true;
+          cleanUrl();
+          return;
+        }
+        if (u.hash && u.hash.includes('access_token=')) {
+          const hp = new URLSearchParams(u.hash.slice(1));
+          const acc = hp.get('access_token');
+          const ref = hp.get('refresh_token') || '';
+          const expIn = Number(hp.get('expires_in')) || 3600;
+          if (acc) {
+            const ur = await fetch(this._supaUrl('/auth/v1/user'), {
+              headers: {
+                apikey: (this._cfg().supabaseAnonKey || '').trim(),
+                Authorization: `Bearer ${acc}`
+              }
+            });
+            const usr = ur.ok ? await ur.json().catch(() => ({})) : {};
+            const meta = (usr && usr.user_metadata) || {};
+            if (usr && usr.id) {
+              this._persistUserSession(acc, ref, Math.floor(Date.now() / 1000) + expIn, {
+                id: usr.id,
+                email: usr.email || '',
+                provider: (usr.app_metadata && usr.app_metadata.provider) || 'email',
+                displayName: String(meta.full_name || meta.name || '').trim().slice(0, 32)
+              });
+              this._justLoggedInViaAuth = true;
+            }
+            cleanUrl();
+          }
+        }
+      } catch (_) {}
+    },
+
+    async startGoogleLogin() {
+      if (this.backendMode !== 'supabase') {
+        return { ok: false, error: 'Google 登入僅支援 GitHub Pages + Supabase 雲端認證模式；本地端請使用 Email 帳號或匿名填答。' };
+      }
+      const redirectTo = root.location ? `${root.location.origin}${root.location.pathname}` : '';
+      let authUrl = `${this._supaUrl('/auth/v1/authorize')}?provider=google&redirect_to=${encodeURIComponent(redirectTo)}`;
+      try {
+        if (root.crypto && root.crypto.getRandomValues && root.crypto.subtle) {
+          const buf = new Uint8Array(32);
+          root.crypto.getRandomValues(buf);
+          const toB64Url = (arr) => btoa(String.fromCharCode(...arr)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+          const verifier = toB64Url(buf);
+          const digest = await root.crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+          const challenge = toB64Url(new Uint8Array(digest));
+          locSet(K_PKCE_VERIFIER, verifier);
+          authUrl += `&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256`;
+        }
+      } catch (_) {}
+      if (root.location && typeof root.location.assign === 'function') {
+        root.location.assign(authUrl);
+      }
+      return { ok: true, redirecting: true };
+    },
+
+    async registerWithEmail(email, password, displayName) {
+      const mail = String(email || '').trim().toLowerCase();
+      const pwd = String(password || '');
+      const name = String(displayName || '').trim().slice(0, 32);
+      if (!mail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) {
+        return { ok: false, error: '請輸入有效的電子信箱格式。' };
+      }
+      if (pwd.length < 8) {
+        return { ok: false, error: '密碼長度至少需 8 個字元。' };
+      }
+
+      if (this.backendMode === 'api') {
+        try {
+          const r = await fetch(this._apiUrl('/api/public/auth/register'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ email: mail, password: pwd, displayName: name })
+          });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok || !j.ok || !j.token) {
+            return { ok: false, error: j.error || '註冊帳號失敗，請稍後再試。' };
+          }
+          const expSec = j.expiresAt ? Math.floor(new Date(j.expiresAt).getTime() / 1000) : Math.floor(Date.now() / 1000) + 7 * 86400;
+          this._persistUserSession(j.token, '', expSec, j.user);
+          await this.loadMyAccount();
+          return { ok: true, user: this.userProfile };
+        } catch (err) {
+          return { ok: false, error: err.message || '無法連線至註冊服務。' };
+        }
+      }
+
+      if (this.backendMode === 'supabase') {
+        try {
+          const r = await fetch(this._supaUrl('/auth/v1/signup'), {
+            method: 'POST',
+            headers: {
+              apikey: (this._cfg().supabaseAnonKey || '').trim(),
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              email: mail,
+              password: pwd,
+              data: name ? { full_name: name, name } : {}
+            })
+          });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) {
+            const rawMsg = String(j.error_description || j.msg || j.message || j.error || '');
+            let msg = rawMsg || `註冊失敗（HTTP ${r.status}）。`;
+            if (/already registered|already been registered/i.test(rawMsg)) {
+              msg = '此電子信箱已註冊，請改用「帳號登入」頁籤。';
+            }
+            return { ok: false, error: msg };
+          }
+          const tok = j.access_token || (j.session && j.session.access_token);
+          const ref = j.refresh_token || (j.session && j.session.refresh_token) || '';
+          const expAt = j.expires_at || (j.session && j.session.expires_at) || (Math.floor(Date.now() / 1000) + 3600);
+          const usr = j.user || (j.session && j.session.user) || {};
+          if (!tok) {
+            return { ok: true, needsEmailConfirm: true, message: '註冊成功！請至信箱點擊驗證連結完成啟用後再登入。' };
+          }
+          this._persistUserSession(tok, ref, expAt, {
+            id: usr.id || '',
+            email: usr.email || mail,
+            provider: 'email',
+            displayName: name
+          });
+          if (name) await this.saveMyProfile({ displayName: name });
+          await this.loadMyAccount();
+          return { ok: true, user: this.userProfile };
+        } catch (err) {
+          return { ok: false, error: err.message || 'Supabase 註冊連線失敗。' };
+        }
+      }
+
+      return { ok: false, error: '尚未設定正式後端連線。' };
+    },
+
+    async loginWithEmail(email, password) {
+      const mail = String(email || '').trim().toLowerCase();
+      const pwd = String(password || '');
+      if (!mail || !pwd) return { ok: false, error: '請輸入電子信箱與密碼。' };
+
+      if (this.backendMode === 'api') {
+        try {
+          const r = await fetch(this._apiUrl('/api/public/auth/login'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ email: mail, password: pwd })
+          });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok || !j.ok || !j.token) {
+            return { ok: false, error: j.error || '登入失敗，請確認信箱與密碼。' };
+          }
+          const expSec = j.expiresAt ? Math.floor(new Date(j.expiresAt).getTime() / 1000) : Math.floor(Date.now() / 1000) + 7 * 86400;
+          this._persistUserSession(j.token, '', expSec, j.user);
+          await this.loadMyAccount();
+          return { ok: true, user: this.userProfile };
+        } catch (err) {
+          return { ok: false, error: err.message || '無法連線至登入服務。' };
+        }
+      }
+
+      if (this.backendMode === 'supabase') {
+        try {
+          const r = await fetch(this._supaUrl('/auth/v1/token?grant_type=password'), {
+            method: 'POST',
+            headers: {
+              apikey: (this._cfg().supabaseAnonKey || '').trim(),
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ email: mail, password: pwd })
+          });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok || !j.access_token) {
+            const raw = String(j.error_description || j.msg || j.message || j.error || '');
+            let msg = raw || '信箱或密碼錯誤。';
+            if (/invalid login credentials/i.test(raw)) msg = '電子信箱或密碼錯誤。';
+            else if (/email not confirmed/i.test(raw)) msg = '信箱尚未完成驗證，請至信箱點擊啟用信件。';
+            return { ok: false, error: msg };
+          }
+          const usr = j.user || {};
+          const meta = usr.user_metadata || {};
+          this._persistUserSession(
+            j.access_token,
+            j.refresh_token || '',
+            j.expires_at || (Math.floor(Date.now() / 1000) + (Number(j.expires_in) || 3600)),
+            {
+              id: usr.id || '',
+              email: usr.email || mail,
+              provider: (usr.app_metadata && usr.app_metadata.provider) || 'email',
+              displayName: String(meta.full_name || meta.name || '').trim().slice(0, 32)
+            }
+          );
+          await this.loadMyAccount();
+          return { ok: true, user: this.userProfile };
+        } catch (err) {
+          return { ok: false, error: err.message || 'Supabase 登入連線失敗。' };
+        }
+      }
+
+      return { ok: false, error: '尚未設定正式後端連線。' };
+    },
+
+    async sendEmailMagicLink(email) {
+      const mail = String(email || '').trim().toLowerCase();
+      if (!mail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) {
+        return { ok: false, error: '請輸入有效的電子信箱格式。' };
+      }
+      if (this.backendMode !== 'supabase') {
+        return { ok: false, error: '免密碼驗證連結僅於 Supabase 雲端模式提供。' };
+      }
+      try {
+        const redirectTo = root.location ? `${root.location.origin}${root.location.pathname}` : '';
+        const r = await fetch(`${this._supaUrl('/auth/v1/otp')}?redirect_to=${encodeURIComponent(redirectTo)}`, {
+          method: 'POST',
+          headers: {
+            apikey: (this._cfg().supabaseAnonKey || '').trim(),
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ email: mail, create_user: true })
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          return { ok: false, error: (j && (j.msg || j.message || j.error)) || '發送登入連結失敗，請稍後再試。' };
+        }
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err.message || '發送登入連結失敗。' };
+      }
+    },
+
+    async loadMyAccount(opts) {
+      if (!this.userToken) return null;
+      const valid = await this.ensureValidUserToken();
+      if (!valid) return null;
+
+      if (this.backendMode === 'api') {
+        try {
+          const r = await fetch(this._apiUrl('/api/public/me'), {
+            headers: this._publicApiHeaders(),
+            cache: 'no-store'
+          });
+          if (r.status === 401) {
+            this._clearUserSession();
+            return null;
+          }
+          if (!r.ok) return null;
+          const j = await r.json().catch(() => ({}));
+          if (!j || !j.ok) return null;
+          this.userProfile = j.user || this.userProfile;
+          this.myAccountSubs = Array.isArray(j.submissions) ? j.submissions : [];
+          this._persistUserSession(this.userToken, this.userRefreshToken, this.userExpiresAt, this.userProfile);
+          return { profile: this.userProfile, submissions: this.myAccountSubs };
+        } catch {
+          return null;
+        }
+      }
+
+      if (this.backendMode === 'supabase') {
+        try {
+          const r = await fetch(this._supaUrl('/rest/v1/rpc/get_my_vgi_account'), {
+            method: 'POST',
+            headers: this._supaHeaders('user'),
+            body: '{}'
+          });
+          if (r.status === 401) {
+            this._clearUserSession();
+            return null;
+          }
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok || !j || !j.ok) return null;
+          const prof = j.profile || {};
+          const fallbackName = (this.userProfile && this.userProfile.displayName) || '';
+          const mergedName = prof.displayName != null && prof.displayName !== '' ? prof.displayName : fallbackName;
+          this._persistUserSession(this.userToken, this.userRefreshToken, this.userExpiresAt, {
+            id: j.userId || (this.userProfile && this.userProfile.id) || '',
+            displayName: mergedName,
+            surveyProfile: prof.surveyProfile || {},
+            surveyCompleted: Boolean(prof.surveyCompleted && prof.surveyProfile && prof.surveyProfile.role),
+            updatedAt: prof.updatedAt || ''
+          });
+          // Sync OAuth initial full_name into vgi_profiles if row doesn't have displayName yet
+          if (!(opts && opts.skipFallbackSync) && !prof.displayName && fallbackName) {
+            await this.saveMyProfile({ displayName: fallbackName });
+          }
+          this.myAccountSubs = Array.isArray(j.submissions) ? j.submissions : [];
+          return { profile: this.userProfile, submissions: this.myAccountSubs };
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    },
+
+    async saveMyProfile(patch) {
+      if (!this.userToken) return { ok: false, error: '尚未登入帳號。' };
+      const valid = await this.ensureValidUserToken();
+      if (!valid) return { ok: false, error: '登入憑證已過期，請重新登入。' };
+
+      const payload = {};
+      if (patch && patch.displayName != null) payload.displayName = String(patch.displayName).trim().slice(0, 32);
+      if (patch && patch.surveyProfile != null) payload.surveyProfile = patch.surveyProfile;
+
+      if (this.backendMode === 'api') {
+        try {
+          const r = await fetch(this._apiUrl('/api/public/me'), {
+            method: 'PUT',
+            headers: this._publicApiHeaders(),
+            body: JSON.stringify(payload)
+          });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok || !j.ok) return { ok: false, error: j.error || '儲存個人資料失敗。' };
+          this._persistUserSession(this.userToken, this.userRefreshToken, this.userExpiresAt, j.user);
+          await this.pullPublicBootstrap();
+          await this.loadMyAccount({ skipFallbackSync: true });
+          this._notify({ kind: 'profile' });
+          return { ok: true, profile: this.userProfile };
+        } catch (err) {
+          return { ok: false, error: err.message || '更新失敗。' };
+        }
+      }
+
+      if (this.backendMode === 'supabase') {
+        try {
+          const r = await fetch(this._supaUrl('/rest/v1/rpc/upsert_vgi_profile'), {
+            method: 'POST',
+            headers: this._supaHeaders('user'),
+            body: JSON.stringify({
+              p_display_name: payload.displayName != null ? payload.displayName : null,
+              p_survey_profile: payload.surveyProfile != null ? payload.surveyProfile : null
+            })
+          });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok || !j.ok) return { ok: false, error: j.message || '更新個人資料失敗。' };
+          this._persistUserSession(this.userToken, this.userRefreshToken, this.userExpiresAt, {
+            displayName: j.displayName != null ? j.displayName : (this.userProfile && this.userProfile.displayName) || '',
+            surveyProfile: j.surveyProfile || (this.userProfile && this.userProfile.surveyProfile) || {},
+            surveyCompleted: Boolean(j.surveyCompleted)
+          });
+          await this.pullPublicBootstrap();
+          await this.loadMyAccount({ skipFallbackSync: true });
+          this._notify({ kind: 'profile' });
+          return { ok: true, profile: this.userProfile };
+        } catch (err) {
+          return { ok: false, error: err.message || '更新失敗。' };
+        }
+      }
+      return { ok: false, error: '尚未設定正式後端連線。' };
+    },
+
+    async claimSessionSubmissions(sessionId) {
+      if (!this.userToken || !sessionId) return 0;
+      const valid = await this.ensureValidUserToken();
+      if (!valid) return 0;
+      try {
+        if (this.backendMode === 'api') {
+          const r = await fetch(this._apiUrl('/api/public/claim-session'), {
+            method: 'POST',
+            headers: this._publicApiHeaders(),
+            body: JSON.stringify({ sessionId })
+          });
+          const j = await r.json().catch(() => ({}));
+          return Number(j && j.claimed) || 0;
+        }
+        if (this.backendMode === 'supabase') {
+          const r = await fetch(this._supaUrl('/rest/v1/rpc/claim_session_submissions'), {
+            method: 'POST',
+            headers: this._supaHeaders('user'),
+            body: JSON.stringify({ p_session_id: sessionId })
+          });
+          const j = await r.json().catch(() => ({}));
+          return Number(j && j.claimed) || 0;
+        }
+      } catch (_) {}
+      return 0;
+    },
+
+    async logoutUser() {
+      if (this.backendMode === 'api' && this.userToken) {
+        try {
+          await fetch(this._apiUrl('/api/public/auth/logout'), { method: 'POST', headers: this._publicApiHeaders(), body: '{}' });
+        } catch (_) {}
+      } else if (this.backendMode === 'supabase' && this.userToken) {
+        try {
+          await fetch(this._supaUrl('/auth/v1/logout'), { method: 'POST', headers: this._supaHeaders('user') });
+        } catch (_) {}
+      }
+      this._clearUserSession();
+      this._notify({ kind: 'auth_logout' });
     },
 
     async downloadBackupJson() {
@@ -2222,8 +2910,8 @@
     }
   };
 
-  function syncSubmissionInDbClientHelper(places, s) {
-    return syncSubmissionToPlaces(places, s);
+  function syncSubmissionInDbClientHelper(places, s, displayMode) {
+    return syncSubmissionToPlaces(places, s, displayMode);
   }
 
   ProdStore.buildCleanSeedPlaces = buildCleanSeedPlaces;
@@ -2362,6 +3050,7 @@
     parseParentheticalAliases,
     detectSystemByTownship,
     getPlaceSourceMeta,
+    resolvePublicContributorName,
     csvSafeCell,
     parseCsvText,
     buildCsvUploadTemplate,

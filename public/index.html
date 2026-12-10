@@ -10,7 +10,7 @@
   />
   <link rel="stylesheet" href="vendor/leaflet.css" />
   <link rel="stylesheet" href="vendor/MarkerCluster.Default.css" />
-  <link rel="stylesheet" href="css/styles.css?v=1.0.4" />
+  <link rel="stylesheet" href="css/styles.css?v=1.1.0" />
 </head>
 <body>
   <div id="app_shell">
@@ -138,6 +138,12 @@
         </div>
       </header>
 
+      <!-- 填答身分選擇與會員帳號狀態列 -->
+      <div id="account_status_bar" class="account-status-bar">
+        <span id="account_status_text" class="account-status-text">匿名填答或免費登入保留個人點位</span>
+        <div id="account_status_actions" class="account-status-actions"></div>
+      </div>
+
       <!-- 填答者身分別設定提示條（填妥基本問卷後自動隱藏） -->
       <div id="identity_status_bar" class="identity-status-box" data-tour="identity">
         <span id="identity_status_text">尚未設定您的填答者身分別與基本問卷</span>
@@ -234,7 +240,20 @@
     </div>
   </div>
 
-  <!-- 5. 逐步互動導覽遮罩 -->
+  <!-- 5. 匿名／登入與個人點位管理視窗（免費 Google / Email） -->
+  <div id="account_modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="account_modal_title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="account_modal_title">選擇填答方式或登入帳號</h2>
+        <button type="button" class="banner-close-btn" data-close-modal aria-label="關閉">×</button>
+      </div>
+      <div id="account_modal_body" class="modal-body"></div>
+      <div id="account_form_err" style="color:var(--status-rejected-fg);font-size:12.5px;font-weight:700;padding:0 20px 6px;background:var(--surface);"></div>
+      <div id="account_modal_footer" class="modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- 6. 逐步互動導覽遮罩 -->
   <div id="tour_overlay" class="tour-overlay" role="dialog" aria-modal="true" aria-label="系統逐步操作說明">
     <div id="tour_spotlight" class="tour-spotlight centered"></div>
     <div id="tour_panel" class="tour-panel"></div>
@@ -250,11 +269,11 @@
   <script src="vendor/leaflet.js"></script>
   <script src="vendor/leaflet.markercluster.js"></script>
   <script src="vendor/leaflet-heat.js"></script>
-  <script src="shared/prod-config.js?v=1.0.4"></script>
+  <script src="shared/prod-config.js?v=1.1.0"></script>
   <script src="shared/penghu-coast.js"></script>
   <script src="shared/nsa-seed.js"></script>
-  <script src="shared/core.js?v=1.0.4"></script>
-  <script src="shared/map-engine.js?v=1.0.4"></script>
-  <script src="js/public-app.js?v=1.0.4"></script>
+  <script src="shared/core.js?v=1.1.0"></script>
+  <script src="shared/map-engine.js?v=1.1.0"></script>
+  <script src="js/public-app.js?v=1.1.0"></script>
 </body>
 </html>

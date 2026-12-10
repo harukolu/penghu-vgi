@@ -16,16 +16,16 @@
     DEFAULT_ROLES,
     AGE_RANGES,
     CATEGORIES,
-    SYSTEMS,
     TOWNSHIPS,
     PENGHU_TOWNSHIP_VIEWS,
     DEFAULT_SITE_CONFIG,
     parseParentheticalAliases,
-    detectSystemByTownship,
     getPlaceSourceMeta,
+    resolvePublicContributorName,
     normalizePlaceCognition,
     ProdStore,
-    uid
+    uid,
+    formatTimeUTC8
   } = core;
 
   const PENGHU_FULL_LATLNG_BOUNDS = [[23.17, 119.30], [23.80, 119.72]];
@@ -43,6 +43,7 @@
 
   let sessionProfile = null;
   let sessionConfirmed = false;
+  let anonModeChosen = false;
   let pendingActionAfterIdentity = null;
   let finishThankYouActive = false;
 
@@ -211,6 +212,168 @@
       }
     }
     updateIdentityBar();
+  }
+
+  function updateAccountBar() {
+    const bar = $('#account_status_bar');
+    const txt = $('#account_status_text');
+    const act = $('#account_status_actions');
+    if (!bar || !txt || !act) return;
+
+    if (ProdStore.isUserAuthenticated()) {
+      const up = ProdStore.userProfile || {};
+      const label = up.displayName || up.email || '研究參與帳號';
+      txt.textContent = up.displayName
+        ? `帳號：${label}`
+        : `帳號：${label}（尚未建立公開顯示名稱）`;
+      act.innerHTML = `
+        <button type="button" id="btn_open_my_account" class="btn btn-dark btn-sm">我的點位／帳號</button>
+        <button type="button" id="btn_quick_logout" class="btn btn-secondary btn-sm">登出</button>
+      `;
+      if ($('#btn_open_my_account')) {
+        $('#btn_open_my_account').addEventListener('click', () => openAccountModal('records'));
+      }
+      if ($('#btn_quick_logout')) {
+        $('#btn_quick_logout').addEventListener('click', async () => {
+          await ProdStore.logoutUser();
+          const cachedAnon = ProdStore.loadAnonSurveyCache();
+          sessionProfile = cachedAnon && cachedAnon.role ? cachedAnon : null;
+          sessionConfirmed = Boolean(sessionProfile);
+          anonModeChosen = Boolean(sessionConfirmed);
+          state.localDraftPlaces = [];
+          state.mySessionSubsMap.clear();
+          state.mySessionSubIds = [];
+          state.myCognitionVotes = {};
+          updateAccountBar();
+          updateIdentityBar();
+          updateSessionSubmitBar();
+          refreshMapLayers();
+          renderPanel();
+          showToast('已登出帳號，切換回訪客模式', 'success');
+        });
+      }
+      return;
+    }
+
+    if (sessionConfirmed && sessionProfile) {
+      txt.textContent = '匿名填答模式（已記憶身分別問卷）';
+      act.innerHTML = `
+        <button type="button" id="btn_edit_anon_survey" class="btn btn-secondary btn-sm">修改問卷</button>
+        <button type="button" id="btn_open_login" class="btn btn-dark btn-sm">登入／註冊</button>
+      `;
+      if ($('#btn_edit_anon_survey')) {
+        $('#btn_edit_anon_survey').addEventListener('click', openIdentityModal);
+      }
+      if ($('#btn_open_login')) {
+        $('#btn_open_login').addEventListener('click', () => openAccountModal('login'));
+      }
+      return;
+    }
+
+    txt.textContent = '填答模式：可選擇匿名填答，或免費登入（Google／Email）';
+    act.innerHTML = `<button type="button" id="btn_open_login" class="btn btn-dark btn-sm">登入／帳號</button>`;
+    if ($('#btn_open_login')) {
+      $('#btn_open_login').addEventListener('click', () => openAccountModal('choose'));
+    }
+  }
+
+  function hydrateAccountSubmissions() {
+    const liveIds = new Set((ProdStore.places || []).map((p) => p.id));
+    state.localDraftPlaces = state.localDraftPlaces.filter((dp) => !liveIds.has(dp.id));
+
+    const mySubs = Array.isArray(ProdStore.myAccountSubs) ? ProdStore.myAccountSubs : [];
+    for (const s of mySubs) {
+      if (!s || !s.id) continue;
+      state.mySessionSubsMap.set(s.id, s);
+      if (s.type === 'place' && s.status === 'pending') {
+        const d = s.data || {};
+        const pid = s.placeId || `crowd-${s.id}`;
+        if (liveIds.has(pid)) continue;
+        const parsed = parseParentheticalAliases(d.mainName || d.name || '');
+        const extraArr = Array.isArray(d.extraAliases) ? d.extraAliases : [];
+        const cogn = d.cognition || (d.usage === 'passive' ? 'passive' : 'active');
+        const aliases = [
+          ...parsed.parenAliases.map((a) => ({ id: uid('al'), name: a, kind: '別名', knowledge: { active: 0, passive: 0, unknown: 0 } })),
+          ...extraArr.map((a) => ({ id: uid('al'), name: a, kind: '地方俗稱', knowledge: { active: 0, passive: 0, unknown: 0 } }))
+        ];
+        const contribName = String(
+          d.contributorName || (ProdStore.userProfile && ProdStore.userProfile.displayName) || ''
+        ).trim().slice(0, 32);
+        const showContrib = d.showContributor !== false;
+        const obj = {
+          id: pid,
+          draftSubId: s.id,
+          name: parsed.mainName || d.mainName || d.name || '未命名點位',
+          category: d.category || CATEGORIES[0],
+          township: d.township || '馬公市',
+          system: '群眾外包新增點位',
+          lat: Number(d.lat) || 23.565,
+          lon: Number(d.lon) || 119.575,
+          intro: d.desc || d.intro || '',
+          source: 'crowd',
+          contributorName: contribName,
+          showContributor: showContrib,
+          knowledge: {
+            active: cogn === 'active' ? 1 : 0,
+            passive: cogn === 'passive' ? 1 : 0,
+            unknown: cogn === 'unknown' ? 1 : 0
+          },
+          endorsements: cogn === 'unknown' ? 0 : 1,
+          counts: { [(s.profile && s.profile.role) || (sessionProfile && sessionProfile.role) || 'other']: 1 },
+          aliases,
+          isSessionDraft: true
+        };
+        const idx = state.localDraftPlaces.findIndex((dp) => dp.id === pid || dp.draftSubId === s.id);
+        if (idx >= 0) {
+          state.localDraftPlaces[idx] = obj;
+        } else {
+          state.localDraftPlaces.push(obj);
+        }
+      }
+    }
+  }
+
+  async function syncAfterUserLogin(pendingCallback) {
+    if (ProdStore.userProfile && !ProdStore.userProfile.surveyCompleted) {
+      const existing = (sessionProfile && sessionProfile.role ? sessionProfile : null) || ProdStore.loadAnonSurveyCache();
+      if (existing && existing.role) {
+        await ProdStore.saveMyProfile({ surveyProfile: existing });
+      }
+    }
+    await ProdStore.claimSessionSubmissions(clientSessionId);
+    await ProdStore.loadMyAccount();
+    const up = ProdStore.userProfile;
+    if (up && up.surveyCompleted && up.surveyProfile && up.surveyProfile.role) {
+      sessionProfile = up.surveyProfile;
+      sessionConfirmed = true;
+    }
+    hydrateAccountSubmissions();
+    updateAccountBar();
+    updateIdentityBar();
+    updateSessionSubmitBar();
+    refreshMapLayers();
+    renderPanel();
+
+    if (!(up && up.displayName)) {
+      if (typeof pendingCallback === 'function') {
+        pendingActionAfterIdentity = pendingCallback;
+      }
+      openAccountModal('profile');
+      showToast('登入成功！請設定您的公開顯示用使用者名稱', 'success');
+      return;
+    }
+
+    const modal = $('#account_modal');
+    if (modal) modal.classList.remove('open');
+    showToast(`歡迎回來，${up.displayName || up.email}`, 'success');
+    if (typeof pendingCallback === 'function') {
+      if (sessionConfirmed && sessionProfile) {
+        pendingCallback();
+      } else {
+        pendingActionAfterIdentity = pendingCallback;
+        openIdentityModal();
+      }
+    }
   }
 
   function updateIdentityBar() {
@@ -506,7 +669,10 @@
   }
 
   function openEditPlaceSub(subId, focusSelector) {
-    const sub = state.mySessionSubsMap.get(subId) || ProdStore.subs.find((s) => s.id === subId);
+    const sub =
+      state.mySessionSubsMap.get(subId) ||
+      ProdStore.subs.find((s) => s.id === subId) ||
+      (ProdStore.myAccountSubs || []).find((s) => s.id === subId);
     if (!sub || sub.type !== 'place') return;
     if (sub.status !== 'pending') {
       showToast('此新增點位已完成後台審核，無法由公開前台修改。', 'warn');
@@ -850,7 +1016,7 @@
 
     if (state.panelView === 'add_place') {
       const editingSub = state.editingPlaceSubId
-        ? (state.mySessionSubsMap.get(state.editingPlaceSubId) || ProdStore.subs.find((s) => s.id === state.editingPlaceSubId))
+        ? (state.mySessionSubsMap.get(state.editingPlaceSubId) || ProdStore.subs.find((s) => s.id === state.editingPlaceSubId) || (ProdStore.myAccountSubs || []).find((s) => s.id === state.editingPlaceSubId))
         : null;
       const editingData = editingSub && editingSub.data ? editingSub.data : null;
       const draftTarget = state.editingPlaceSubId
@@ -861,7 +1027,6 @@
       const c = Coord.format(dc.lat, dc.lon);
       const initTown = editingData ? (editingData.township || Coord.detectTownship(dc.lat, dc.lon)) : Coord.detectTownship(dc.lat, dc.lon);
       const initCat = editingData ? (editingData.category || CATEGORIES[0]) : CATEGORIES[0];
-      const initSys = editingData ? (editingData.system || detectSystemByTownship(initTown)) : detectSystemByTownship(initTown);
       const initName = editingData ? (editingData.name || editingData.mainName || '') : '';
       const initAliases = editingData
         ? (Array.isArray(editingData.extraAliases)
@@ -876,6 +1041,34 @@
         : COGNITION_LEVELS[0].key;
       const initIntro = editingData ? (editingData.desc || editingData.intro || '') : '';
       const isEditingPlace = Boolean(editingSub);
+      const isAuthedNow = ProdStore.isUserAuthenticated();
+      const myDisplayName = isAuthedNow ? String((ProdStore.userProfile && ProdStore.userProfile.displayName) || '').trim() : '';
+      const initShowContrib = isAuthedNow
+        ? (editingData && typeof editingData.showContributor === 'boolean' ? editingData.showContributor : true)
+        : false;
+      const contribChoiceHtml = isAuthedNow
+        ? `
+          <div class="contrib-choice-box">
+            <label class="form-label">公開地圖提供者顯示設定</label>
+            <div class="radio-inline-group">
+              <label class="radio-label">
+                <input type="radio" name="np_show_contrib" value="yes" ${initShowContrib ? 'checked' : ''} />
+                <span>公開顯示我的名稱（${esc(myDisplayName || '尚未設定名稱，請於帳號設定建立')}）</span>
+              </label>
+              <label class="radio-label">
+                <input type="radio" name="np_show_contrib" value="no" ${!initShowContrib ? 'checked' : ''} />
+                <span>以匿名方式顯示</span>
+              </label>
+            </div>
+            <div style="font-size:11.5px;color:var(--basalt-500);margin-top:4px;">註：研究管理後台亦保留統一匿名或全站署名之研究倫理顯示控制權限。</div>
+          </div>
+        `
+        : `
+          <div class="contrib-choice-box">
+            <label class="form-label">公開地圖提供者顯示設定</label>
+            <div style="font-size:12px;color:var(--basalt-700);line-height:1.55;">您目前以匿名身分填答，此新增點位核准後於公開地圖將統一標註為「匿名提供」。</div>
+          </div>
+        `;
 
       body.innerHTML = `
         <div class="detail-top-bar" style="gap:6px;flex-wrap:wrap;">
@@ -918,7 +1111,7 @@
             <label for="np_alias" class="form-label">並存別名或地方俗稱（選填，多筆請以頓號「、」分隔）</label>
             <input id="np_alias" class="input-control" value="${esc(initAliases)}" placeholder="例如：頂港仔、舊碼頭邊" />
           </div>
-          <div class="form-row-3">
+          <div class="form-row-2">
             <div class="form-group">
               <label for="np_town" class="form-label">鄉市別</label>
               <select id="np_town" class="select-control select-sm">
@@ -929,12 +1122,6 @@
               <label for="np_cat" class="form-label">地景分類</label>
               <select id="np_cat" class="select-control select-sm">
                 ${CATEGORIES.map((k) => `<option value="${esc(k)}" ${k === initCat ? 'selected' : ''}>${esc(k)}</option>`).join('')}
-              </select>
-            </div>
-            <div class="form-group">
-              <label for="np_sys" class="form-label">空間分區</label>
-              <select id="np_sys" class="select-control select-sm">
-                ${SYSTEMS.map((s) => `<option value="${esc(s)}" ${s === initSys ? 'selected' : ''}>${esc(s)}</option>`).join('')}
               </select>
             </div>
           </div>
@@ -950,6 +1137,7 @@
             <label for="np_intro" class="form-label">地名源流、口述典故或田野備註（選填）</label>
             <textarea id="np_intro" class="textarea-control" rows="3" placeholder="可簡述當地人如何稱呼此處、地名典故或使用情景…">${esc(initIntro)}</textarea>
           </div>
+          ${contribChoiceHtml}
           <div class="moderation-hint-box">
             填答說明：${isEditingPlace ? '儲存修改後將同步更新您本次待審核紀錄與清冊內容；所有地名填答完成後，請按「確認送出」完成調查回饋。' : '按下儲存後即會納入本次個人填答清冊並送往後台管理員審核；所有地名填答完成後，請按「確認送出」完成調查回饋。'}
           </div>
@@ -981,14 +1169,6 @@
       $('#btn_toggle_manual_coord').addEventListener('click', () => {
         state.showManualCoords = !state.showManualCoords;
         renderPanel();
-      });
-
-      let sysTouched = Boolean(editingData);
-      $('#np_sys').addEventListener('change', () => { sysTouched = true; });
-      $('#np_town').addEventListener('change', () => {
-        if (!sysTouched && $('#np_sys')) {
-          $('#np_sys').value = detectSystemByTownship($('#np_town').value);
-        }
       });
 
       if (state.showManualCoords) {
@@ -1030,6 +1210,12 @@
           : [];
         const cognEl = $('input[name="np_cogn"]:checked');
         const cogn = cognEl ? cognEl.value : 'active';
+        const isAuthed = ProdStore.isUserAuthenticated();
+        const showContribEl = $('input[name="np_show_contrib"]:checked');
+        const showContributor = isAuthed ? (!showContribEl || showContribEl.value !== 'no') : false;
+        const contributorName = isAuthed
+          ? String((ProdStore.userProfile && ProdStore.userProfile.displayName) || '').trim().slice(0, 32)
+          : '';
         const btn = $('#btn_submit_new_place');
         if (btn) btn.disabled = true;
 
@@ -1042,13 +1228,15 @@
             aliases: extraAliases.map((a) => ({ name: a, usage: cogn === 'passive' ? 'passive' : 'active', note: '' })),
             category: $('#np_cat').value,
             township: $('#np_town').value,
-            system: $('#np_sys').value,
+            system: '群眾外包新增點位',
             lat: Number(curCoord.lat.toFixed(6)),
             lon: Number(curCoord.lon.toFixed(6)),
             desc: ($('#np_intro').value || '').trim(),
             intro: ($('#np_intro').value || '').trim(),
             usage: cogn === 'passive' ? 'passive' : 'active',
-            cognition: cogn
+            cognition: cogn,
+            showContributor,
+            contributorName
           };
 
           if (editingSub) {
@@ -1072,6 +1260,8 @@
               draftTarget.lon = payload.lon;
               draftTarget.intro = payload.intro;
               draftTarget.source = 'crowd';
+              draftTarget.contributorName = contributorName;
+              draftTarget.showContributor = showContributor;
               draftTarget.knowledge = {
                 active: cogn === 'active' ? 1 : 0,
                 passive: cogn === 'passive' ? 1 : 0,
@@ -1108,6 +1298,8 @@
             lon: payload.lon,
             intro: payload.intro,
             source: 'crowd',
+            contributorName,
+            showContributor,
             knowledge: { active: cogn === 'active' ? 1 : 0, passive: cogn === 'passive' ? 1 : 0, unknown: cogn === 'unknown' ? 1 : 0 },
             endorsements: cogn === 'unknown' ? 0 : 1,
             counts: { [sessionProfile ? sessionProfile.role : 'other']: 1 },
@@ -1138,7 +1330,7 @@
 
       if (state.detailSubView === 'add_variant') {
         const editingSub = state.editingSubId
-          ? (state.mySessionSubsMap.get(state.editingSubId) || ProdStore.subs.find((s) => s.id === state.editingSubId))
+          ? (state.mySessionSubsMap.get(state.editingSubId) || ProdStore.subs.find((s) => s.id === state.editingSubId) || (ProdStore.myAccountSubs || []).find((s) => s.id === state.editingSubId))
           : null;
         const ed = editingSub && editingSub.type === 'alias' ? (editingSub.data || {}) : null;
         const initKind = ed ? (ed.kind || '地方俗稱') : '地方俗稱';
@@ -1252,7 +1444,7 @@
 
       if (state.detailSubView === 'add_note') {
         const editingSub = state.editingSubId
-          ? (state.mySessionSubsMap.get(state.editingSubId) || ProdStore.subs.find((s) => s.id === state.editingSubId))
+          ? (state.mySessionSubsMap.get(state.editingSubId) || ProdStore.subs.find((s) => s.id === state.editingSubId) || (ProdStore.myAccountSubs || []).find((s) => s.id === state.editingSubId))
           : null;
         const ed = editingSub && editingSub.type === 'note' ? (editingSub.data || {}) : null;
         const initNoteTxt = ed ? (ed.note || '') : '';
@@ -1347,7 +1539,9 @@
       const roleCounts = p.counts || {};
       const mainVoteKey = `${p.id}:main`;
       const isDraftPlace = Boolean(p.isSessionDraft && p.draftSubId);
-      const draftSubObj = isDraftPlace ? (state.mySessionSubsMap.get(p.draftSubId) || ProdStore.subs.find((s) => s.id === p.draftSubId)) : null;
+      const draftSubObj = isDraftPlace
+        ? (state.mySessionSubsMap.get(p.draftSubId) || ProdStore.subs.find((s) => s.id === p.draftSubId) || (ProdStore.myAccountSubs || []).find((s) => s.id === p.draftSubId))
+        : null;
       const myMainVote = isDraftPlace
         ? ((draftSubObj && draftSubObj.data && draftSubObj.data.cognition) || (pk.active ? 'active' : pk.passive ? 'passive' : 'unknown'))
         : (state.myCognitionVotes[mainVoteKey]?.level || '');
@@ -1378,6 +1572,7 @@
           <span class="badge badge-alias">${esc(p.township)}</span>
           <span class="badge badge-alias">${esc(p.category)}</span>
           <span class="badge badge-alias">${esc(p.system)}</span>
+          ${srcMeta.isUserAdded ? `<span class="badge badge-contributor">提供者：${esc(resolvePublicContributorName(p, (ProdStore.config && ProdStore.config.publicContributorDisplayMode) || 'user_choice') || '匿名提供')}</span>` : ''}
           ${isDraftPlace ? '<span class="badge badge-pending">待後台審核（可修改）</span>' : ''}
         </div>
 
@@ -1983,8 +2178,13 @@
           sessionProfile = nextProfile;
           sessionConfirmed = true;
           state.sessionCheckedOut = false;
+          if (!ProdStore.isUserAuthenticated()) {
+            anonModeChosen = true;
+            ProdStore.saveAnonSurveyCache(nextProfile);
+          }
           modal.classList.remove('open');
           updateIdentityBar();
+          updateAccountBar();
           updateSessionSubmitBar();
           showToast('已完成填答者身分確認，歡迎開始參與調查', 'success');
 
@@ -2004,7 +2204,497 @@
       return;
     }
     pendingActionAfterIdentity = fn;
-    openIdentityModal();
+    if (ProdStore.isUserAuthenticated() || anonModeChosen) {
+      openIdentityModal();
+    } else {
+      openAccountModal('choose');
+    }
+  }
+
+  /* ---------- 匿名／登入與個人點位管理視窗（Google / Email） ---------- */
+  function openAccountModal(initialTab) {
+    const modal = $('#account_modal');
+    const titleEl = $('#account_modal_title');
+    const bodyEl = $('#account_modal_body');
+    const footEl = $('#account_modal_footer');
+    const errEl = $('#account_form_err');
+    if (!modal || !titleEl || !bodyEl || !footEl) return;
+
+    closeTour();
+    let tab = initialTab || (ProdStore.isUserAuthenticated() ? 'records' : 'choose');
+    let recordFilter = 'all';
+    let didRefreshRecords = false;
+
+    const closeModal = () => modal.classList.remove('open');
+
+    const renderAcc = () => {
+      const authed = ProdStore.isUserAuthenticated();
+      if (authed && !['profile', 'records'].includes(tab)) tab = 'profile';
+      if (!authed && !['choose', 'login', 'register'].includes(tab)) tab = 'choose';
+      if (errEl) errEl.textContent = '';
+
+      if (!authed) {
+        const isSupa = ProdStore.backendMode === 'supabase';
+        const tabsHtml = `
+          <div class="account-tabs">
+            <button type="button" class="account-tab-btn ${tab === 'choose' ? 'active' : ''}" data-acc-tab="choose">選擇填答方式</button>
+            <button type="button" class="account-tab-btn ${tab === 'login' ? 'active' : ''}" data-acc-tab="login">登入帳號</button>
+            <button type="button" class="account-tab-btn ${tab === 'register' ? 'active' : ''}" data-acc-tab="register">免費註冊</button>
+          </div>
+        `;
+        const googleBlock = `
+          <div class="form-group">
+            <button type="button" id="btn_google_oauth" class="btn-google-oauth" ${isSupa ? '' : 'disabled'}>
+              ${isSupa ? '使用 Google 帳號免費登入' : 'Google 帳號登入（需雲端 Supabase 模式）'}
+            </button>
+            ${
+              isSupa
+                ? '<div style="font-size:11.5px;color:var(--basalt-500);margin-top:4px;">透過 Google 安全驗證後自動導回本調查系統，無需額外密碼。</div>'
+                : '<div style="font-size:11.5px;color:var(--basalt-500);margin-top:4px;">目前為本機伺服器模式，請使用下方 Email 帳號登入／註冊，或直接匿名填答；部署至 GitHub + Supabase 後即全面支援 Google 登入。</div>'
+            }
+          </div>
+        `;
+
+        if (tab === 'choose') {
+          titleEl.textContent = '請選擇匿名填答或登入帳號';
+          bodyEl.innerHTML = `
+            ${tabsHtml}
+            <p style="font-size:13px;color:var(--basalt-700);line-height:1.65;margin:0 0 10px;">
+              開始新增地名點位或填答認知度前，您可以自由選擇以<strong>匿名身分</strong>快速填寫，或使用<strong>免費帳號（Google／Email）</strong>保留個人點位與審核進度；帳號問卷僅需填寫一次即可重複使用。
+            </p>
+            <div class="account-choice-grid">
+              <div class="account-choice-card">
+                <div>
+                  <h4>匿名直接填答</h4>
+                  <p>無需註冊帳號即可填答與標記點位；基本背景問卷完成後將暫存於本機瀏覽器，同一瀏覽器無需重複填寫問卷。</p>
+                </div>
+                <button type="button" id="btn_choose_anon" class="btn btn-secondary btn-block">以匿名身分開始</button>
+              </div>
+              <div class="account-choice-card is-highlight">
+                <div>
+                  <h4>免費登入／註冊帳號</h4>
+                  <p>支援 Google 與 Email。可自訂公開顯示名稱、跨裝置保存您新增的點位資料，隨時追蹤審核狀態與編輯待審點位。</p>
+                </div>
+                <button type="button" id="btn_choose_login" class="btn btn-dark btn-block">登入／免費註冊</button>
+              </div>
+            </div>
+          `;
+          footEl.innerHTML = `<button type="button" class="btn btn-secondary" data-acc-close>稍後決定</button>`;
+        } else if (tab === 'login') {
+          titleEl.textContent = '登入個人帳號（Google／Email）';
+          bodyEl.innerHTML = `
+            ${tabsHtml}
+            ${googleBlock}
+            <div class="or-divider">或使用 Email 信箱密碼登入</div>
+            <form id="form_acc_login">
+              <div class="form-group">
+                <label for="acc_login_email" class="form-label">電子信箱 *</label>
+                <input id="acc_login_email" type="email" class="input-control" placeholder="name@example.com" required />
+              </div>
+              <div class="form-group">
+                <label for="acc_login_pass" class="form-label">密碼 *</label>
+                <input id="acc_login_pass" type="password" class="input-control" placeholder="請輸入帳號密碼" required />
+              </div>
+              <div style="display:flex;flex-direction:column;gap:8px;">
+                <button type="submit" id="btn_acc_login_submit" class="btn btn-dark btn-block">立即登入</button>
+                ${isSupa ? '<button type="button" id="btn_send_magic_link" class="btn btn-secondary btn-block">寄送免密碼一次登入連結至上述信箱</button>' : ''}
+              </div>
+            </form>
+          `;
+          footEl.innerHTML = `
+            <button type="button" id="btn_acc_go_reg" class="btn btn-secondary">尚未有帳號？免費註冊</button>
+            <button type="button" class="btn btn-secondary" data-acc-close>取消</button>
+          `;
+        } else {
+          titleEl.textContent = '免費註冊帳號（保留點位紀錄）';
+          bodyEl.innerHTML = `
+            ${tabsHtml}
+            ${googleBlock}
+            <div class="or-divider">或免費建立 Email 帳號</div>
+            <form id="form_acc_register">
+              <div class="form-group">
+                <label for="acc_reg_name" class="form-label">自訂使用者名稱（選填，公開點位署名使用）</label>
+                <input id="acc_reg_name" class="input-control" maxlength="32" placeholder="例如：澎湖阿明、菊島觀察員（可稍後再設）" />
+              </div>
+              <div class="form-group">
+                <label for="acc_reg_email" class="form-label">電子信箱 *（僅供帳號驗證與查閱個人紀錄，絕不公開）</label>
+                <input id="acc_reg_email" type="email" class="input-control" placeholder="name@example.com" required />
+              </div>
+              <div class="form-group">
+                <label for="acc_reg_pass" class="form-label">設定密碼 *（至少 8 個字元）</label>
+                <input id="acc_reg_pass" type="password" class="input-control" minlength="8" placeholder="請設定 8 字元以上密碼" required />
+              </div>
+              <button type="submit" id="btn_acc_reg_submit" class="btn btn-dark btn-block">建立免費帳號並登入</button>
+            </form>
+          `;
+          footEl.innerHTML = `
+            <button type="button" id="btn_acc_go_login" class="btn btn-secondary">已有帳號？返回登入</button>
+            <button type="button" class="btn btn-secondary" data-acc-close>取消</button>
+          `;
+        }
+      } else {
+        const up = ProdStore.userProfile || {};
+        const subs = Array.isArray(ProdStore.myAccountSubs) ? ProdStore.myAccountSubs : [];
+        const roles = getRolesMap();
+        const roleTxt = up.surveyCompleted && up.surveyProfile && up.surveyProfile.role
+          ? ((roles[up.surveyProfile.role] && roles[up.surveyProfile.role].label) || up.surveyProfile.role)
+          : '';
+        const tabsHtml = `
+          <div class="account-tabs">
+            <button type="button" class="account-tab-btn ${tab === 'records' ? 'active' : ''}" data-acc-tab="records">我的點位與填答紀錄（${subs.length}）</button>
+            <button type="button" class="account-tab-btn ${tab === 'profile' ? 'active' : ''}" data-acc-tab="profile">使用者名稱與基本問卷</button>
+          </div>
+        `;
+
+        if (tab === 'profile') {
+          titleEl.textContent = '個人帳號與使用者名稱設定';
+          bodyEl.innerHTML = `
+            ${tabsHtml}
+            ${
+              !up.displayName
+                ? '<div class="moderation-hint-box" style="margin-bottom:12px;">您尚未建立「使用者名稱」。設定名稱後，日後新增點位時可自行決定是否於公開地圖顯示此名稱。</div>'
+                : ''
+            }
+            <div style="padding:10px 12px;background:var(--sand-50);border:1px solid var(--basalt-200);border-radius:var(--radius-sm);margin-bottom:12px;font-size:12.5px;line-height:1.65;">
+              <div><strong>登入方式：</strong>${up.provider === 'google' ? 'Google 帳號驗證' : 'Email 帳號驗證'}</div>
+              ${up.email ? `<div><strong>電子信箱：</strong>${esc(up.email)}（僅內部帳戶管理，絕不對外揭露）</div>` : ''}
+            </div>
+            <form id="form_acc_profile" style="margin-bottom:14px;">
+              <div class="form-group">
+                <label for="acc_profile_name" class="form-label">公開／顯示用使用者名稱（最多 32 字元）</label>
+                <div style="display:flex;gap:8px;align-items:center;">
+                  <input id="acc_profile_name" class="input-control" maxlength="32" value="${esc(up.displayName || '')}" placeholder="例如：澎湖阿明" style="flex:1;" />
+                  <button type="submit" id="btn_acc_save_name" class="btn btn-dark">儲存名稱</button>
+                </div>
+              </div>
+            </form>
+            <div style="padding:11px 13px;background:var(--sand-50);border:1px solid var(--basalt-200);border-radius:var(--radius-sm);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+              <div style="font-size:12.5px;line-height:1.55;">
+                <strong>受訪者背景問卷狀態：</strong>
+                ${
+                  roleTxt
+                    ? `<span class="badge badge-approved">已完成（${esc(roleTxt)}，免重複填寫）</span>`
+                    : '<span class="badge badge-pending">尚未填寫（填妥一次即永久記憶）</span>'
+                }
+              </div>
+              <button type="button" id="btn_acc_edit_survey" class="btn btn-secondary btn-sm">${roleTxt ? '修改背景問卷' : '立即填寫問卷'}</button>
+            </div>
+          `;
+          footEl.innerHTML = `
+            <button type="button" id="btn_acc_logout" class="btn btn-secondary" style="margin-right:auto;">登出帳號</button>
+            <button type="button" class="btn btn-dark" data-acc-close>完成關閉</button>
+          `;
+        } else {
+          titleEl.textContent = '我的點位與填答紀錄查詢';
+          const filteredSubs = recordFilter === 'all' ? subs : subs.filter((s) => s.status === recordFilter);
+          bodyEl.innerHTML = `
+            ${tabsHtml}
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm ${recordFilter === 'all' ? 'btn-dark' : 'btn-secondary'}" data-rec-filter="all">全部 (${subs.length})</button>
+                <button type="button" class="btn btn-sm ${recordFilter === 'pending' ? 'btn-dark' : 'btn-secondary'}" data-rec-filter="pending">待審核 (${subs.filter((s) => s.status === 'pending').length})</button>
+                <button type="button" class="btn btn-sm ${recordFilter === 'approved' ? 'btn-dark' : 'btn-secondary'}" data-rec-filter="approved">已核准 (${subs.filter((s) => s.status === 'approved').length})</button>
+                <button type="button" class="btn btn-sm ${recordFilter === 'rejected' ? 'btn-dark' : 'btn-secondary'}" data-rec-filter="rejected">已退回 (${subs.filter((s) => s.status === 'rejected').length})</button>
+              </div>
+              <button type="button" id="btn_acc_refresh_recs" class="btn btn-secondary btn-sm">重新整理</button>
+            </div>
+            <div style="max-height:50vh;overflow-y:auto;">
+              ${
+                filteredSubs.length
+                  ? filteredSubs
+                      .map((s) => {
+                        const d = s.data || {};
+                        const stBadge = s.status === 'approved'
+                          ? '<span class="badge badge-approved">已核准入庫</span>'
+                          : s.status === 'rejected'
+                            ? '<span class="badge badge-rejected">已退回</span>'
+                            : '<span class="badge badge-pending">待審核</span>';
+                        const tpLbl = s.type === 'place'
+                          ? '新增空間點位'
+                          : s.type === 'alias'
+                            ? (d.kind || '地名變體／俗稱')
+                            : s.type === 'note'
+                              ? '田野備註'
+                              : '認知度填答';
+                        const titleTxt = d.mainName || d.name || d.aliasName || d.targetName || s.placeId || '填答紀錄';
+                        const canLocate = Boolean(s.placeId && findDisplayPlace(s.placeId));
+                        const canEdit = s.status === 'pending' && ['place', 'alias', 'note'].includes(s.type);
+                        const contribPref = s.type === 'place'
+                          ? (d.showContributor === false ? '公開顯示偏好：匿名顯示' : `公開顯示偏好：署名「${esc(d.contributorName || up.displayName || '未命名')}」`)
+                          : '';
+                        return `
+                          <div class="my-sub-card">
+                            <div class="my-sub-meta">
+                              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                                ${stBadge}
+                                <span class="badge ${s.type === 'place' ? 'badge-source-crowd' : 'badge-alias'}">${esc(tpLbl)}</span>
+                              </div>
+                              <span style="font-family:var(--font-mono);">${esc(formatTimeUTC8(s.updatedAt || s.createdAt))}</span>
+                            </div>
+                            <div style="font-size:14px;font-weight:700;color:var(--basalt-900);margin-bottom:3px;">${esc(titleTxt)}</div>
+                            ${s.type === 'place' ? `<div style="font-size:12px;color:var(--basalt-700);margin-bottom:4px;">${esc(d.township || '')} · ${esc(d.category || '')}${contribPref ? ` · ${contribPref}` : ''}</div>` : ''}
+                            ${d.desc || d.intro || d.note ? `<div style="font-size:12.5px;color:var(--basalt-700);margin-bottom:4px;">${esc(d.desc || d.intro || d.note)}</div>` : ''}
+                            ${s.status === 'rejected' && s.reviewNote ? `<div style="font-size:12px;color:var(--status-rejected-fg);margin-top:4px;">退回原因：${esc(s.reviewNote)}</div>` : ''}
+                            ${
+                              canLocate || canEdit
+                                ? `<div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;">
+                                    ${canEdit ? `<button type="button" class="btn btn-dark btn-sm" data-acc-edit-sub="${esc(s.id)}">修改內容</button>` : ''}
+                                    ${canLocate ? `<button type="button" class="btn btn-secondary btn-sm" data-acc-jump-pid="${esc(s.placeId)}">地圖定位檢視</button>` : ''}
+                                  </div>`
+                                : ''
+                            }
+                          </div>
+                        `;
+                      })
+                      .join('')
+                  : '<div style="padding:18px;text-align:center;color:var(--basalt-500);font-size:13px;">目前尚無符合條件之個人點位與填答紀錄。</div>'
+              }
+            </div>
+          `;
+          footEl.innerHTML = `
+            <button type="button" id="btn_acc_logout" class="btn btn-secondary" style="margin-right:auto;">登出帳號</button>
+            <button type="button" class="btn btn-dark" data-acc-close>完成關閉</button>
+          `;
+        }
+      }
+
+      // Wire events
+      $$('[data-acc-close]', modal).forEach((b) =>
+        b.addEventListener('click', () => {
+          closeModal();
+          if (typeof pendingActionAfterIdentity === 'function') {
+            const fn = pendingActionAfterIdentity;
+            pendingActionAfterIdentity = null;
+            if (sessionConfirmed && sessionProfile) {
+              fn();
+            } else if (ProdStore.isUserAuthenticated()) {
+              pendingActionAfterIdentity = fn;
+              openIdentityModal();
+            }
+          }
+        })
+      );
+      $$('[data-acc-tab]', bodyEl).forEach((b) => {
+        b.addEventListener('click', () => {
+          tab = b.dataset.accTab;
+          renderAcc();
+        });
+      });
+
+      if ($('#btn_choose_anon')) {
+        $('#btn_choose_anon').addEventListener('click', () => {
+          anonModeChosen = true;
+          closeModal();
+          updateAccountBar();
+          if (sessionConfirmed && sessionProfile) {
+            const fn = pendingActionAfterIdentity;
+            pendingActionAfterIdentity = null;
+            if (typeof fn === 'function') fn();
+          } else {
+            openIdentityModal();
+          }
+        });
+      }
+      if ($('#btn_choose_login')) {
+        $('#btn_choose_login').addEventListener('click', () => {
+          tab = 'login';
+          renderAcc();
+        });
+      }
+      if ($('#btn_acc_go_reg')) {
+        $('#btn_acc_go_reg').addEventListener('click', () => {
+          tab = 'register';
+          renderAcc();
+        });
+      }
+      if ($('#btn_acc_go_login')) {
+        $('#btn_acc_go_login').addEventListener('click', () => {
+          tab = 'login';
+          renderAcc();
+        });
+      }
+
+      if ($('#btn_google_oauth')) {
+        $('#btn_google_oauth').addEventListener('click', async () => {
+          const res = await ProdStore.startGoogleLogin();
+          if (res && !res.ok && errEl) errEl.textContent = res.error || '無法啟動 Google 登入。';
+        });
+      }
+
+      if ($('#btn_send_magic_link')) {
+        $('#btn_send_magic_link').addEventListener('click', async () => {
+          const email = ($('#acc_login_email')?.value || '').trim();
+          const res = await ProdStore.sendEmailMagicLink(email);
+          if (!res || !res.ok) {
+            if (errEl) errEl.textContent = (res && res.error) || '寄送登入連結失敗。';
+            return;
+          }
+          if (errEl) errEl.textContent = '';
+          showToast('已寄送一次登入驗證信至您的信箱，請於信箱點擊連結完成登入。', 'success');
+        });
+      }
+
+      if ($('#form_acc_login')) {
+        $('#form_acc_login').addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const email = ($('#acc_login_email')?.value || '').trim();
+          const pass = $('#acc_login_pass')?.value || '';
+          const btn = $('#btn_acc_login_submit');
+          if (btn) btn.disabled = true;
+          try {
+            const res = await ProdStore.loginWithEmail(email, pass);
+            if (!res || !res.ok) {
+              if (errEl) errEl.textContent = (res && res.error) || '登入失敗。';
+              return;
+            }
+            const nextFn = pendingActionAfterIdentity;
+            pendingActionAfterIdentity = null;
+            await syncAfterUserLogin(nextFn);
+          } finally {
+            if (btn) btn.disabled = false;
+          }
+        });
+      }
+
+      if ($('#form_acc_register')) {
+        $('#form_acc_register').addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const displayName = ($('#acc_reg_name')?.value || '').trim();
+          const email = ($('#acc_reg_email')?.value || '').trim();
+          const pass = $('#acc_reg_pass')?.value || '';
+          const btn = $('#btn_acc_reg_submit');
+          if (btn) btn.disabled = true;
+          try {
+            const res = await ProdStore.registerWithEmail(email, pass, displayName);
+            if (!res || !res.ok) {
+              if (errEl) errEl.textContent = (res && res.error) || '註冊失敗。';
+              return;
+            }
+            if (res.needsEmailConfirm) {
+              showToast(res.message || '註冊成功，請至信箱點擊啟用信件後登入。', 'success');
+              tab = 'login';
+              renderAcc();
+              if (errEl) errEl.textContent = res.message || '';
+              return;
+            }
+            const nextFn = pendingActionAfterIdentity;
+            pendingActionAfterIdentity = null;
+            await syncAfterUserLogin(nextFn);
+          } finally {
+            if (btn) btn.disabled = false;
+          }
+        });
+      }
+
+      if ($('#form_acc_profile')) {
+        $('#form_acc_profile').addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const nextName = ($('#acc_profile_name')?.value || '').trim();
+          const btn = $('#btn_acc_save_name');
+          if (btn) btn.disabled = true;
+          try {
+            const res = await ProdStore.saveMyProfile({ displayName: nextName });
+            if (!res || !res.ok) {
+              if (errEl) errEl.textContent = (res && res.error) || '儲存使用者名稱失敗。';
+              return;
+            }
+            hydrateAccountSubmissions();
+            updateAccountBar();
+            renderPanel();
+            showToast(nextName ? `已儲存使用者名稱「${nextName}」` : '已清除公開顯示名稱', 'success');
+            renderAcc();
+          } finally {
+            if (btn) btn.disabled = false;
+          }
+        });
+      }
+
+      if ($('#btn_acc_edit_survey')) {
+        $('#btn_acc_edit_survey').addEventListener('click', () => {
+          closeModal();
+          openIdentityModal();
+        });
+      }
+
+      if ($('#btn_acc_logout')) {
+        $('#btn_acc_logout').addEventListener('click', async () => {
+          await ProdStore.logoutUser();
+          const cachedAnon = ProdStore.loadAnonSurveyCache();
+          sessionProfile = cachedAnon && cachedAnon.role ? cachedAnon : null;
+          sessionConfirmed = Boolean(sessionProfile);
+          anonModeChosen = Boolean(sessionConfirmed);
+          state.localDraftPlaces = [];
+          state.mySessionSubsMap.clear();
+          state.mySessionSubIds = [];
+          state.myCognitionVotes = {};
+          updateAccountBar();
+          updateIdentityBar();
+          updateSessionSubmitBar();
+          refreshMapLayers();
+          renderPanel();
+          closeModal();
+          showToast('已登出帳號，切換回訪客檢視', 'success');
+        });
+      }
+
+      $$('[data-rec-filter]', bodyEl).forEach((b) => {
+        b.addEventListener('click', () => {
+          recordFilter = b.dataset.recFilter || 'all';
+          renderAcc();
+        });
+      });
+
+      if ($('#btn_acc_refresh_recs')) {
+        $('#btn_acc_refresh_recs').addEventListener('click', async () => {
+          await ProdStore.loadMyAccount();
+          hydrateAccountSubmissions();
+          renderAcc();
+          showToast('已更新個人點位與審核狀態', 'success');
+        });
+      }
+
+      $$('[data-acc-jump-pid]', bodyEl).forEach((b) => {
+        b.addEventListener('click', () => {
+          closeModal();
+          selectPlace(b.dataset.accJumpPid, true);
+        });
+      });
+
+      $$('[data-acc-edit-sub]', bodyEl).forEach((b) => {
+        b.addEventListener('click', () => {
+          const sid = b.dataset.accEditSub;
+          const sub = (ProdStore.myAccountSubs || []).find((x) => x.id === sid) || state.mySessionSubsMap.get(sid);
+          if (!sub) return;
+          closeModal();
+          state.mySessionSubsMap.set(sub.id, sub);
+          hydrateAccountSubmissions();
+          if (sub.type === 'place') {
+            openEditPlaceSub(sub.id, '#np_name');
+          } else if (sub.type === 'alias' && sub.placeId && findDisplayPlace(sub.placeId)) {
+            selectPlace(sub.placeId, true);
+            state.editingSubId = sub.id;
+            state.detailSubView = 'add_variant';
+            renderPanel();
+          } else if (sub.type === 'note' && sub.placeId && findDisplayPlace(sub.placeId)) {
+            selectPlace(sub.placeId, true);
+            state.editingSubId = sub.id;
+            state.detailSubView = 'add_note';
+            renderPanel();
+          }
+        });
+      });
+
+      if (authed && tab === 'records' && !didRefreshRecords) {
+        didRefreshRecords = true;
+        ProdStore.loadMyAccount().then(() => {
+          hydrateAccountSubmissions();
+          if (modal.classList.contains('open') && tab === 'records') renderAcc();
+        });
+      }
+    };
+
+    renderAcc();
+    modal.classList.add('open');
   }
 
   /* ---------- 統計視窗與隱私權聲明視窗 ---------- */
@@ -2051,7 +2741,7 @@
       </div>
       <div class="privacy-policy-section">
         <h3>二、個人資料最小化與匿名分離原則</h3>
-        <p>系統遵循學術研究倫理規範：您所填寫之年齡區間、常住縣市、澎湖地名熟悉度，或於完訪階段自願留存之電子信箱與聯絡意見，僅加密保存於獨立受控之研究管理端資料庫，<strong>絕不呈現於任何公開地圖圖層或公開匯出資料集中</strong>。所有時間紀錄統一採用台灣標準時間（UTC+8）。</p>
+        <p>系統遵循學術研究倫理規範：您可自由選擇匿名參與或登入免費 Google／Email 帳號以保留個人點位與追蹤審核進度；電子信箱、年齡區間、常住縣市、澎湖地名熟悉度及完訪意見僅保存於受控研究管理端資料庫，<strong>絕不對外公開電子信箱或敏感人口變項</strong>。登入者於新增點位時可自行設定是否於公開地圖顯示自訂使用者名稱（研究管理者亦得依研究倫理規範統一調整全站公開匿名或署名呈現模式）。所有時間紀錄統一採用台灣標準時間（UTC+8）。</p>
       </div>
       <div class="privacy-policy-section">
         <h3>三、IP 位址雜湊防護與資訊安全</h3>
@@ -2328,7 +3018,12 @@
           await ProdStore.submitRespondentSurvey(effectiveProfile, clientSessionId, getHpValue());
           sessionProfile = effectiveProfile;
           sessionConfirmed = true;
+          if (!ProdStore.isUserAuthenticated()) {
+            anonModeChosen = true;
+            ProdStore.saveAnonSurveyCache(effectiveProfile);
+          }
           updateIdentityBar();
+          updateAccountBar();
         }
       }
 
@@ -2709,6 +3404,8 @@
     ProdStore.subscribe(() => {
       updateConnectionIndicator();
       applyConfigTexts();
+      hydrateAccountSubmissions();
+      updateAccountBar();
       refreshMapLayers();
       renderHeatRolePills();
       if (state.panelView === 'home') updateHomeDirectoryListOnly();
@@ -2720,6 +3417,32 @@
   async function boot() {
     wireEvents();
     await ProdStore.init({ role: 'public' });
+
+    if (ProdStore.isUserAuthenticated()) {
+      await ProdStore.loadMyAccount();
+      let up = ProdStore.userProfile;
+      if (!(up && up.surveyCompleted && up.surveyProfile && up.surveyProfile.role) && ProdStore._justLoggedInViaAuth) {
+        const cachedAnon = ProdStore.loadAnonSurveyCache();
+        if (cachedAnon && cachedAnon.role) {
+          await ProdStore.saveMyProfile({ surveyProfile: cachedAnon });
+          up = ProdStore.userProfile;
+        }
+      }
+      if (up && up.surveyCompleted && up.surveyProfile && up.surveyProfile.role) {
+        sessionProfile = up.surveyProfile;
+        sessionConfirmed = true;
+      }
+      hydrateAccountSubmissions();
+    } else {
+      const cachedAnon = ProdStore.loadAnonSurveyCache();
+      if (cachedAnon && cachedAnon.role) {
+        sessionProfile = cachedAnon;
+        sessionConfirmed = true;
+        anonModeChosen = true;
+      }
+    }
+
+    updateAccountBar();
     updateConnectionIndicator();
     applyConfigTexts();
     updateSessionSubmitBar();
@@ -2727,8 +3450,20 @@
     renderPanel();
     enhanceMobileSelects(document);
 
+    if (ProdStore.authError) {
+      showToast(ProdStore.authError, 'warn');
+      ProdStore.authError = '';
+    }
+
     const cfg = ProdStore.config || DEFAULT_SITE_CONFIG;
-    if (cfg.autoShowTour !== false && $('#tour_overlay')) {
+    if (ProdStore._justLoggedInViaAuth) {
+      ProdStore._justLoggedInViaAuth = false;
+      if (ProdStore.isUserAuthenticated() && !(ProdStore.userProfile && ProdStore.userProfile.displayName)) {
+        openAccountModal('profile');
+      } else if (ProdStore.isUserAuthenticated()) {
+        showToast(`歡迎回來，${ProdStore.userProfile.displayName || ProdStore.userProfile.email}`, 'success');
+      }
+    } else if (cfg.autoShowTour !== false && $('#tour_overlay')) {
       setTimeout(startTour, 300);
     }
   }
@@ -2740,6 +3475,7 @@
     openFinishModal,
     openPrivacyModal,
     openIdentityModal,
+    openAccountModal,
     openStatsModal,
     handleFinishModalClose,
     getTourSteps,

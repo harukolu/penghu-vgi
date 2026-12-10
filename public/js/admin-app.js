@@ -21,6 +21,7 @@
     DEFAULT_SITE_CONFIG,
     parseParentheticalAliases,
     getPlaceSourceMeta,
+    resolvePublicContributorName,
     csvSafeCell,
     parseCsvText,
     buildCsvUploadTemplate,
@@ -450,9 +451,14 @@
       const c = Coord.format(p.lat, p.lon);
       $('#edit_spot_body').innerHTML = `
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:8px 10px;background:${srcMeta.isUserAdded ? '#fffbeb' : 'var(--sand-50)'};border:1px solid ${srcMeta.isUserAdded ? '#fcd34d' : 'var(--basalt-200)'};border-radius:6px;margin-bottom:12px;">
-          <div style="display:flex;align-items:center;gap:6px;font-size:12.5px;">
+          <div style="display:flex;align-items:center;gap:6px;font-size:12.5px;flex-wrap:wrap;">
             <strong>點位資料來源：</strong>
             <span class="badge ${srcMeta.badgeClass}">${esc(srcMeta.adminBadge)}</span>
+            ${
+              srcMeta.isUserAdded
+                ? `<span style="color:var(--navy-800);font-weight:700;">帳號提供者：${esc(p.contributorName || '匿名')} ｜ 公開地圖顯示：${esc(resolvePublicContributorName(p, (ProdStore.config && ProdStore.config.publicContributorDisplayMode) || 'user_choice') || '匿名提供')}</span>`
+                : ''
+            }
           </div>
           ${p.createdAt ? `<span style="font-size:11.5px;color:var(--basalt-500);font-family:var(--font-mono);">建立時間：${esc(formatTimeUTC8(p.createdAt))}</span>` : ''}
         </div>
@@ -655,9 +661,12 @@
                   const d = s.data || {};
                   const c = isFinite(d.lat) && isFinite(d.lon) ? Coord.format(d.lat, d.lon) : null;
                   const introTxt = d.desc || d.intro || '';
+                  const cName = String(d.contributorName || '').trim();
+                  const cPref = d.showContributor === false ? '選擇匿名顯示' : (cName ? '選擇公開名稱' : '匿名填答模式');
                   detailHtml = `
                     <div><strong>點位名稱：</strong>${esc(d.mainName || d.name || '')}（${esc(d.township || '')} · ${esc(d.category || '')} · ${esc(d.system || '')}）</div>
                     ${c ? `<div style="font-family:var(--font-mono);font-size:12px;color:var(--basalt-700);">WGS84: ${c.wgs} ｜ TWD97(119°): ${c.t119}</div>` : ''}
+                    <div style="font-size:12px;color:var(--navy-800);margin-top:2px;">帳號提供者：${esc(cName || '匿名提供')} ｜ 公開偏好：${esc(cPref)}</div>
                     ${introTxt ? `<div style="font-size:12.5px;color:var(--basalt-700);">備註：${esc(introTxt)}</div>` : ''}
                   `;
                 } else if (s.type === 'note') {
@@ -1239,13 +1248,15 @@
 
     // 1–10 匯出功能綁定（嚴格使用 csvSafeCell 防止 CSV 公式注入）
     $('#ex_1_places_csv').addEventListener('click', () => {
-      const headers = ['點位ID', '資料來源', '標準地名', '所屬系統', '鄉市別', '地景類別', 'WGS84緯度', 'WGS84經度', 'TWD97_119_X', 'TWD97_119_Y', 'TWD97_121_X', 'TWD97_121_Y', '別名數', '慣用次數', '曾聞次數', '未聞次數', '累計填答總數', '景點說明'];
+      const headers = ['點位ID', '資料來源', '公開提供者', '標準地名', '所屬系統', '鄉市別', '地景類別', 'WGS84緯度', 'WGS84經度', 'TWD97_119_X', 'TWD97_119_Y', 'TWD97_121_X', 'TWD97_121_Y', '別名數', '慣用次數', '曾聞次數', '未聞次數', '累計填答總數', '景點說明'];
+      const mode = (ProdStore.config && ProdStore.config.publicContributorDisplayMode) || 'user_choice';
       const rows = ProdStore.places.map((p) => {
         normalizePlaceCognition(p);
         const srcMeta = getPlaceSourceMeta(p);
+        const pubContrib = srcMeta.isUserAdded ? (resolvePublicContributorName(p, mode) || '匿名提供') : '';
         const c = Coord.format(p.lat, p.lon);
         const pk = p.knowledge || { active: 0, passive: 0, unknown: 0 };
-        return [p.id, srcMeta.adminBadge, p.name, p.system, p.township, p.category, c.wgsLat, c.wgsLon, c.a119[0].toFixed(2), c.a119[1].toFixed(2), c.b121[0].toFixed(2), c.b121[1].toFixed(2), (p.aliases || []).length, pk.active, pk.passive, pk.unknown, ProdStore.totalCount(p), p.intro || ''];
+        return [p.id, srcMeta.adminBadge, pubContrib, p.name, p.system, p.township, p.category, c.wgsLat, c.wgsLon, c.a119[0].toFixed(2), c.a119[1].toFixed(2), c.b121[0].toFixed(2), c.b121[1].toFixed(2), (p.aliases || []).length, pk.active, pk.passive, pk.unknown, ProdStore.totalCount(p), p.intro || ''];
       });
       downloadBlob(`澎湖活地名_空間點位總表_${todayUTC8()}.csv`, csvToLines(headers, rows), 'text/csv;charset=utf-8');
     });
@@ -1263,6 +1274,7 @@
     });
 
     $('#ex_3_geojson').addEventListener('click', () => {
+      const mode = (ProdStore.config && ProdStore.config.publicContributorDisplayMode) || 'user_choice';
       const fc = {
         type: 'FeatureCollection',
         features: ProdStore.places.map((p) => {
@@ -1274,6 +1286,7 @@
               id: p.id,
               source: srcMeta.code,
               sourceLabel: srcMeta.adminBadge,
+              contributor: srcMeta.isUserAdded ? (resolvePublicContributorName(p, mode) || '匿名提供') : '',
               name: p.name,
               township: p.township,
               system: p.system,
@@ -1561,7 +1574,16 @@
         </div>
 
         <div class="adm-card">
-          <h3 style="margin:0 0 12px;font-size:15px;">二、填答者身分別與知情同意／感謝頁設定</h3>
+          <h3 style="margin:0 0 12px;font-size:15px;">二、填答者身分別、點位署名隱私模式與知情同意／感謝頁設定</h3>
+          <div class="form-group">
+            <label for="cm_contrib_mode" class="form-label">公開地圖使用者新增點位「提供者署名」全站控制模式</label>
+            <select id="cm_contrib_mode" class="select-control">
+              <option value="user_choice" ${(cfg.publicContributorDisplayMode || 'user_choice') === 'user_choice' ? 'selected' : ''}>依各使用者新增點位時之個別設定（預設）</option>
+              <option value="all_named" ${cfg.publicContributorDisplayMode === 'all_named' ? 'selected' : ''}>強制全部具名顯示（所有帳號提供點位皆顯示使用者名稱）</option>
+              <option value="all_anonymous" ${cfg.publicContributorDisplayMode === 'all_anonymous' ? 'selected' : ''}>強制全部匿名顯示（公開地圖隱藏所有提供者名稱）</option>
+            </select>
+            <div style="font-size:12px;color:var(--basalt-500);margin-top:4px;">說明：儲存後將即時同步更新所有已核准群眾新增點位於公開地圖的顯示署名（不影響後台原始帳號紀錄）。</div>
+          </div>
           <div class="form-row-2">
             <div class="form-group"><label class="form-label">身分提示列文字</label><input id="cm_id_prompt" class="input-control input-sm" value="${esc(cfg.identityBarPrompt || '')}" /></div>
             <div class="form-group"><label class="form-label">開啟問卷按鈕文字</label><input id="cm_id_btn" class="input-control input-sm" value="${esc(cfg.identityBtnLabel || '')}" /></div>
@@ -1604,6 +1626,7 @@
         cfg.heroLeadText = $('#cm_hero').value.trim();
         cfg.addBtnLabel = $('#cm_add_btn').value.trim();
         cfg.searchPlaceholder = $('#cm_search_ph').value.trim();
+        cfg.publicContributorDisplayMode = ($('#cm_contrib_mode')?.value || 'user_choice');
         cfg.identityBarPrompt = $('#cm_id_prompt').value.trim();
         cfg.identityBtnLabel = $('#cm_id_btn').value.trim();
         cfg.surveyIntroText = $('#cm_sv_intro').value.trim();
@@ -1617,6 +1640,7 @@
         $$('[data-tour-title]', wrap).forEach((el) => { cfg.tourSteps[Number(el.dataset.tourTitle)].title = el.value.trim(); });
         $$('[data-tour-body]', wrap).forEach((el) => { cfg.tourSteps[Number(el.dataset.tourBody)].body = el.value.trim(); });
         await ProdStore.saveSiteConfig(cfg);
+        renderSpotList();
         showToast('已儲存系統文案與調查參數並同步前台', 'success');
       });
 
