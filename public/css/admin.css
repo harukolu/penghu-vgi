@@ -173,6 +173,66 @@
   gap: 8px;
 }
 
+.adm-source-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.adm-src-chip {
+  border: 1px solid var(--basalt-200);
+  background: var(--sand-50);
+  color: var(--basalt-700);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 4px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.adm-src-chip:hover {
+  border-color: var(--navy-700);
+}
+.adm-src-chip.active {
+  background: var(--navy-800);
+  border-color: var(--navy-800);
+  color: #ffffff;
+}
+.adm-src-chip.is-crowd-chip.active {
+  background: #b45309;
+  border-color: #92400e;
+  color: #ffffff;
+}
+.adm-map-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--basalt-700);
+}
+.adm-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.adm-legend-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.adm-legend-dot.is-official {
+  background: var(--navy-800);
+}
+.adm-legend-dot.is-crowd {
+  background: #d97706;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.35);
+}
+.place-list-card.is-crowd-card {
+  border-left: 3.5px solid #d97706 !important;
+}
+
 .mob-adm-switch { display: none; }
 
 @media (max-width: 1060px) {

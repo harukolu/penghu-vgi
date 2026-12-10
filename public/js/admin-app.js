@@ -20,6 +20,7 @@
     TOWNSHIPS,
     DEFAULT_SITE_CONFIG,
     parseParentheticalAliases,
+    getPlaceSourceMeta,
     csvSafeCell,
     parseCsvText,
     buildCsvUploadTemplate,
@@ -44,6 +45,7 @@
 
   let activeTab = 'map';
   let queueFilter = 'pending';
+  let spotSourceFilter = 'all';
   let selectedId = null;
   let admMapCtrl = null;
   let admMap = null;
@@ -286,19 +288,48 @@
 
     if ($('#btn_undo_drag')) $('#btn_undo_drag').disabled = undoStack.length === 0;
 
-    for (const p of ProdStore.places || []) {
+    const allPlaces = ProdStore.places || [];
+    const crowdCount = allPlaces.filter((p) => getPlaceSourceMeta(p).isUserAdded).length;
+    const officialCount = allPlaces.length - crowdCount;
+
+    const matchesSource = (p) => {
+      const isCrowd = getPlaceSourceMeta(p).isUserAdded;
+      if (spotSourceFilter === 'crowd') return isCrowd;
+      if (spotSourceFilter === 'official') return !isCrowd;
+      return true;
+    };
+
+    const filterEl = $('#adm_source_filter');
+    if (filterEl) {
+      filterEl.innerHTML = `
+        <button type="button" class="adm-src-chip ${spotSourceFilter === 'all' ? 'active' : ''}" data-adm-src="all">全部點位 (${allPlaces.length})</button>
+        <button type="button" class="adm-src-chip is-crowd-chip ${spotSourceFilter === 'crowd' ? 'active' : ''}" data-adm-src="crowd">使用者新增 (${crowdCount})</button>
+        <button type="button" class="adm-src-chip ${spotSourceFilter === 'official' ? 'active' : ''}" data-adm-src="official">預載／管理 (${officialCount})</button>
+      `;
+      $$('[data-adm-src]', filterEl).forEach((btn) => {
+        btn.addEventListener('click', () => {
+          spotSourceFilter = btn.dataset.admSrc || 'all';
+          renderAdminMapAndList();
+        });
+      });
+    }
+
+    for (const p of allPlaces) {
+      if (!matchesSource(p)) continue;
       const isSel = p.id === selectedId;
+      const srcMeta = getPlaceSourceMeta(p);
+      const isCrowd = srcMeta.isUserAdded;
       const marker = L.marker([p.lat, p.lon], {
         draggable: true,
         icon: L.divIcon({
           className: 'zj-point-icon',
           iconSize: [24, 24],
           iconAnchor: [12, 12],
-          html: `<div class="zj-point-circle is-draggable ${isSel ? 'is-selected' : ''}"><span class="zj-point-dot"></span></div>`
+          html: `<div class="zj-point-circle is-draggable ${isCrowd ? 'is-crowd' : ''} ${isSel ? 'is-selected' : ''}"><span class="zj-point-dot"></span></div>`
         })
       });
 
-      marker.bindTooltip(esc(p.name), { direction: 'right', offset: [9, 0], className: 'zj-label-tooltip' });
+      marker.bindTooltip(esc(isCrowd ? `[使用者新增] ${p.name}` : p.name), { direction: 'right', offset: [9, 0], className: 'zj-label-tooltip' });
 
       marker.on('dragstart', () => {
         marker._origLat = p.lat;
@@ -335,13 +366,18 @@
     }
 
     const q = ($('#adm_spot_search')?.value || '').trim().toLowerCase();
-    const filtered = (ProdStore.places || []).filter((p) => {
+    const filtered = allPlaces.filter((p) => {
+      if (!matchesSource(p)) return false;
       if (!q) return true;
-      return [p.name, p.township, p.system, ...(p.aliases || []).map((a) => a.name)].join(' ').toLowerCase().includes(q);
+      const srcMeta = getPlaceSourceMeta(p);
+      return [p.name, p.township, p.system, p.category, srcMeta.adminBadge, ...(p.aliases || []).map((a) => a.name)]
+        .join(' ')
+        .toLowerCase()
+        .includes(q);
     });
 
     if ($('#adm_spot_summary')) {
-      $('#adm_spot_summary').textContent = `公開點位總數：${ProdStore.places.length} 處（篩選顯示：${filtered.length} 處）`;
+      $('#adm_spot_summary').textContent = `公開點位總數：${allPlaces.length} 處（預載／管理 ${officialCount} 處 · 使用者新增 ${crowdCount} 處）｜顯示：${filtered.length} 處`;
     }
 
     const listEl = $('#adm_spot_list');
@@ -349,6 +385,7 @@
     listEl.innerHTML = filtered
       .map((p) => {
         normalizePlaceCognition(p);
+        const srcMeta = getPlaceSourceMeta(p);
         const pk = p.knowledge || { active: 0, passive: 0, unknown: 0 };
         const c = Coord.format(p.lat, p.lon);
         const al = (p.aliases || [])
@@ -358,11 +395,14 @@
           })
           .join('、');
         return `
-          <div class="place-list-card" style="margin-bottom:7px;align-items:flex-start;border-color:${p.id === selectedId ? 'var(--navy-800)' : 'var(--basalt-200)'};background:${p.id === selectedId ? 'var(--navy-50)' : 'var(--surface)'};">
+          <div class="place-list-card ${srcMeta.isUserAdded ? 'is-crowd-card' : ''}" style="margin-bottom:7px;align-items:flex-start;border-color:${p.id === selectedId ? 'var(--navy-800)' : 'var(--basalt-200)'};background:${p.id === selectedId ? 'var(--navy-50)' : 'var(--surface)'};">
             <div class="place-card-main">
-              <div class="place-card-title"><span>${esc(p.name)}</span></div>
+              <div class="place-card-title">
+                <span>${esc(p.name)}</span>
+                <span class="badge ${srcMeta.badgeClass}">${esc(srcMeta.adminBadge)}</span>
+              </div>
               ${al ? `<div style="font-size:12px;color:var(--navy-700);margin-top:2px;">${esc(al)}</div>` : ''}
-              <div style="font-size:11.5px;color:var(--basalt-500);margin-top:2px;">${esc(p.township)} · ${esc(p.category)} · 填答 ${ProdStore.totalCount(p)} 次 · 主名認知(慣用 ${pk.active}/曾聞 ${pk.passive}/未聞 ${pk.unknown})</div>
+              <div style="font-size:11.5px;color:var(--basalt-500);margin-top:2px;">${esc(p.township)} · ${esc(p.category)} · ${esc(p.system)} · 填答 ${ProdStore.totalCount(p)} 次 · 主名認知(慣用 ${pk.active}/曾聞 ${pk.passive}/未聞 ${pk.unknown})</div>
               <div style="font-size:11px;color:var(--basalt-700);font-family:var(--font-mono);margin-top:2px;">WGS84: ${c.wgs}</div>
             </div>
             <div style="display:flex;flex-direction:column;gap:5px;flex-shrink:0;">
@@ -394,9 +434,13 @@
 
   function openEditSpotModal(placeId, isNew) {
     const p = isNew
-      ? { id: null, name: '', system: '馬公本島系統', township: '馬公市', category: '自然風景類', lat: 23.565, lon: 119.575, intro: '', aliases: [] }
+      ? { id: null, name: '', system: '馬公本島系統', township: '馬公市', category: '自然風景類', lat: 23.565, lon: 119.575, intro: '', aliases: [], source: 'admin' }
       : ProdStore.findPlace(placeId);
     if (!p) return;
+
+    const srcMeta = isNew
+      ? { code: 'admin', isUserAdded: false, adminBadge: '管理者建檔', badgeClass: 'badge-source-admin' }
+      : getPlaceSourceMeta(p);
 
     $('#edit_spot_title').textContent = isNew ? '新增基準空間點位（含括號將自動剖析為別名）' : `編修空間點位：${p.name}`;
     $('#btn_delete_spot').style.display = isNew ? 'none' : '';
@@ -405,6 +449,13 @@
     const renderForm = () => {
       const c = Coord.format(p.lat, p.lon);
       $('#edit_spot_body').innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:8px 10px;background:${srcMeta.isUserAdded ? '#fffbeb' : 'var(--sand-50)'};border:1px solid ${srcMeta.isUserAdded ? '#fcd34d' : 'var(--basalt-200)'};border-radius:6px;margin-bottom:12px;">
+          <div style="display:flex;align-items:center;gap:6px;font-size:12.5px;">
+            <strong>點位資料來源：</strong>
+            <span class="badge ${srcMeta.badgeClass}">${esc(srcMeta.adminBadge)}</span>
+          </div>
+          ${p.createdAt ? `<span style="font-size:11.5px;color:var(--basalt-500);font-family:var(--font-mono);">建立時間：${esc(formatTimeUTC8(p.createdAt))}</span>` : ''}
+        </div>
         <div class="form-group">
           <label for="ed_name" class="form-label">標準名稱或主地名 *（若含括號將自動擷取為「別名」）</label>
           <input id="ed_name" class="input-control" value="${esc(p.name)}" placeholder="例如：網垵沙灘(夢幻沙灘)" />
@@ -423,7 +474,7 @@
           <div class="form-group"><label for="ed_y119" class="form-label">TWD97 TM2 (澎湖 119°) Y</label><input id="ed_y119" class="input-control input-sm" value="${c.a119[1].toFixed(2)}" /></div>
         </div>
         <div class="form-group">
-          <label for="ed_intro" class="form-label">景點說明與地名背景描述</label>
+          <label for="ed_intro" class="form-label">${srcMeta.isUserAdded ? '使用者補充之點位說明與地名沿革' : '景點說明與地名背景描述'}</label>
           <textarea id="ed_intro" class="textarea-control" rows="4">${esc(p.intro || '')}</textarea>
         </div>
         <div style="border-top:1px solid var(--basalt-200);padding-top:10px;">
@@ -526,7 +577,8 @@
           lat,
           lon,
           intro: $('#ed_intro').value.trim(),
-          aliases: workingAliases
+          aliases: workingAliases,
+          source: p.source || srcMeta.code
         });
       }
       $('#edit_spot_modal').classList.remove('open');
@@ -587,7 +639,7 @@
                     ? '<span class="badge badge-rejected">已退回</span>'
                     : '<span class="badge badge-pending">待審核</span>';
                 const tpBadge = s.type === 'place'
-                  ? '<span class="badge badge-alias">新增空間點位</span>'
+                  ? '<span class="badge badge-source-crowd">使用者新增點位</span>'
                   : s.type === 'note'
                     ? '<span class="badge badge-alias">口述田野備註</span>'
                     : s.type === 'alias'
@@ -1187,12 +1239,13 @@
 
     // 1–10 匯出功能綁定（嚴格使用 csvSafeCell 防止 CSV 公式注入）
     $('#ex_1_places_csv').addEventListener('click', () => {
-      const headers = ['點位ID', '標準地名', '所屬系統', '鄉市別', '地景類別', 'WGS84緯度', 'WGS84經度', 'TWD97_119_X', 'TWD97_119_Y', 'TWD97_121_X', 'TWD97_121_Y', '別名數', '慣用次數', '曾聞次數', '未聞次數', '累計填答總數', '景點說明'];
+      const headers = ['點位ID', '資料來源', '標準地名', '所屬系統', '鄉市別', '地景類別', 'WGS84緯度', 'WGS84經度', 'TWD97_119_X', 'TWD97_119_Y', 'TWD97_121_X', 'TWD97_121_Y', '別名數', '慣用次數', '曾聞次數', '未聞次數', '累計填答總數', '景點說明'];
       const rows = ProdStore.places.map((p) => {
         normalizePlaceCognition(p);
+        const srcMeta = getPlaceSourceMeta(p);
         const c = Coord.format(p.lat, p.lon);
         const pk = p.knowledge || { active: 0, passive: 0, unknown: 0 };
-        return [p.id, p.name, p.system, p.township, p.category, c.wgsLat, c.wgsLon, c.a119[0].toFixed(2), c.a119[1].toFixed(2), c.a121[0].toFixed(2), c.a121[1].toFixed(2), (p.aliases || []).length, pk.active, pk.passive, pk.unknown, ProdStore.totalCount(p), p.intro || ''];
+        return [p.id, srcMeta.adminBadge, p.name, p.system, p.township, p.category, c.wgsLat, c.wgsLon, c.a119[0].toFixed(2), c.a119[1].toFixed(2), c.b121[0].toFixed(2), c.b121[1].toFixed(2), (p.aliases || []).length, pk.active, pk.passive, pk.unknown, ProdStore.totalCount(p), p.intro || ''];
       });
       downloadBlob(`澎湖活地名_空間點位總表_${todayUTC8()}.csv`, csvToLines(headers, rows), 'text/csv;charset=utf-8');
     });
@@ -1212,20 +1265,25 @@
     $('#ex_3_geojson').addEventListener('click', () => {
       const fc = {
         type: 'FeatureCollection',
-        features: ProdStore.places.map((p) => ({
-          type: 'Feature',
-          geometry: { type: 'Point', coordinates: [p.lon, p.lat] },
-          properties: {
-            id: p.id,
-            name: p.name,
-            township: p.township,
-            system: p.system,
-            category: p.category,
-            totalResponses: ProdStore.totalCount(p),
-            aliases: (p.aliases || []).map((a) => ({ name: a.name, kind: a.kind })),
-            intro: p.intro || ''
-          }
-        }))
+        features: ProdStore.places.map((p) => {
+          const srcMeta = getPlaceSourceMeta(p);
+          return {
+            type: 'Feature',
+            geometry: { type: 'Point', coordinates: [p.lon, p.lat] },
+            properties: {
+              id: p.id,
+              source: srcMeta.code,
+              sourceLabel: srcMeta.adminBadge,
+              name: p.name,
+              township: p.township,
+              system: p.system,
+              category: p.category,
+              totalResponses: ProdStore.totalCount(p),
+              aliases: (p.aliases || []).map((a) => ({ name: a.name, kind: a.kind })),
+              intro: p.intro || ''
+            }
+          };
+        })
       };
       downloadBlob(`penghu_vgi_places_${todayUTC8()}.geojson`, JSON.stringify(fc, null, 2), 'application/geo+json;charset=utf-8');
     });
@@ -1277,8 +1335,8 @@
     });
 
     $('#ex_9_role_matrix_csv').addEventListener('click', () => {
-      const headers = ['點位ID', '標準地名', '鄉市別', '澎湖居民', '來訪旅客', '學者', '其他身分', '總計'];
-      const rows = ProdStore.places.map((p) => [p.id, p.name, p.township, placeWeight(p, 'resident'), placeWeight(p, 'tourist'), placeWeight(p, 'scholar'), placeWeight(p, 'other'), ProdStore.totalCount(p)]);
+      const headers = ['點位ID', '資料來源', '標準地名', '鄉市別', '澎湖居民', '來訪旅客', '學者', '其他身分', '總計'];
+      const rows = ProdStore.places.map((p) => [p.id, getPlaceSourceMeta(p).adminBadge, p.name, p.township, placeWeight(p, 'resident'), placeWeight(p, 'tourist'), placeWeight(p, 'scholar'), placeWeight(p, 'other'), ProdStore.totalCount(p)]);
       downloadBlob(`澎湖活地名_身分別空間對照表_${todayUTC8()}.csv`, csvToLines(headers, rows), 'text/csv;charset=utf-8');
     });
 

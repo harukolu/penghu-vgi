@@ -547,7 +547,8 @@ function syncSubmissionInDb(sub) {
       }
     });
 
-    const pu = d.usage || 'active';
+    const pc = VALID_LEVELS.has(d.cognition) ? d.cognition : (d.usage === 'passive' ? 'passive' : 'active');
+    const introTxt = d.desc || d.intro || '';
     savePlaceRow({
       id: pid,
       name: parsed.mainName,
@@ -557,7 +558,7 @@ function syncSubmissionInDb(sub) {
       category: d.category || '其他地景或地標',
       lat: Number(d.lat),
       lon: Number(d.lon),
-      intro: d.desc || '',
+      intro: introTxt,
       source: 'crowd',
       status: 'approved',
       subId: sub.id,
@@ -565,23 +566,11 @@ function syncSubmissionInDb(sub) {
       finalConfirmed: Boolean(sub.finalConfirmed),
       confirmedAt: sub.confirmedAt || '',
       adminRemark: sub.adminRemark,
-      endorsements: 1,
+      endorsements: pc === 'unknown' ? 0 : 1,
       aliases,
-      notes: d.desc
-        ? [{
-            id: `${pid}-nt0`,
-            targetName: parsed.mainName,
-            text: d.desc,
-            role,
-            createdAt: sub.createdAt,
-            sessionId: sub.sessionId || null,
-            subId: sub.id,
-            finalConfirmed: Boolean(sub.finalConfirmed),
-            adminRemark: sub.adminRemark
-          }]
-        : [],
+      notes: [],
       counts: { resident: 0, tourist: 0, scholar: 0, other: 0, [role]: 1 },
-      knowledge: { active: pu === 'passive' ? 0 : 1, passive: pu === 'passive' ? 1 : 0, unknown: 0 },
+      knowledge: { active: pc === 'active' ? 1 : 0, passive: pc === 'passive' ? 1 : 0, unknown: pc === 'unknown' ? 1 : 0 },
       createdByProfile: sub.profile || {},
       createdAt: sub.createdAt,
       updatedAt: now
@@ -1169,7 +1158,7 @@ const server = http.createServer(async (req, res) => {
       }
       const now = nowUTC8ISO();
 
-      // Update existing pending cognition entry (requires matching editToken)
+      // Update existing pending submission (place | alias | note | cognition; requires matching editToken)
       if (body.subId) {
         const subId = cleanStr(body.subId, 80);
         const editToken = cleanStr(body.editToken, 128);
@@ -1189,12 +1178,97 @@ const server = http.createServer(async (req, res) => {
 
         const prevData = JSON.parse(existing.data_json || '{}');
         const patch = body.data && typeof body.data === 'object' ? body.data : {};
-        const patchLv = patch.level || patch.cognition;
-        const nextLevel = VALID_LEVELS.has(patchLv) ? patchLv : prevData.level || 'active';
-        const nextData = Object.assign({}, prevData, {
-          level: nextLevel,
-          note: patch.note != null ? cleanStr(patch.note, 500) : prevData.note || ''
-        });
+        let nextData = Object.assign({}, prevData);
+
+        if (existing.type === 'cognition') {
+          const patchLv = patch.level || patch.cognition;
+          const nextLevel = VALID_LEVELS.has(patchLv) ? patchLv : prevData.level || 'active';
+          nextData = Object.assign({}, prevData, {
+            level: nextLevel,
+            cognition: nextLevel,
+            note: patch.note != null ? cleanStr(patch.note, 500) : prevData.note || ''
+          });
+        } else if (existing.type === 'alias') {
+          const nm = cleanStr(patch.name != null ? patch.name : (patch.aliasName != null ? patch.aliasName : prevData.name), 80);
+          if (!nm) {
+            sendJson(req, res, 400, { ok: false, error: '請輸入別名或地方俗稱。' });
+            return;
+          }
+          const nextUsage = VALID_USAGE.has(patch.usage) ? patch.usage : (prevData.usage || 'active');
+          nextData = Object.assign({}, prevData, {
+            aliasId: prevData.aliasId || cleanStr(patch.aliasId, 80) || '',
+            name: nm,
+            aliasName: nm,
+            kind: cleanStr(patch.kind, 24) || prevData.kind || '地方俗稱',
+            targetName: prevData.targetName || cleanStr(patch.targetName, 100),
+            usage: nextUsage,
+            cognition: VALID_LEVELS.has(patch.cognition) ? patch.cognition : nextUsage,
+            note: patch.note != null ? cleanStr(patch.note, 400) : (prevData.note || '')
+          });
+        } else if (existing.type === 'note') {
+          const noteTxt = cleanStr(patch.note != null ? patch.note : prevData.note, 1000);
+          if (!noteTxt) {
+            sendJson(req, res, 400, { ok: false, error: '請輸入田野備註內容。' });
+            return;
+          }
+          nextData = Object.assign({}, prevData, {
+            targetName: prevData.targetName || cleanStr(patch.targetName, 100),
+            kind: '田野備註',
+            note: noteTxt
+          });
+        } else if (existing.type === 'place') {
+          const name = cleanStr(patch.name != null ? patch.name : (patch.mainName != null ? patch.mainName : prevData.name), 100);
+          const lat = patch.lat != null ? Number(patch.lat) : Number(prevData.lat);
+          const lon = patch.lon != null ? Number(patch.lon) : Number(prevData.lon);
+          if (!name) {
+            sendJson(req, res, 400, { ok: false, error: '請輸入景點地名名稱。' });
+            return;
+          }
+          if (!inPenghuBounds(lat, lon)) {
+            sendJson(req, res, 400, { ok: false, error: '座標超出澎湖群島研究範圍（緯度 23.05–23.95、經度 119.15–119.90）。' });
+            return;
+          }
+          const rawAliases = Array.isArray(patch.aliases)
+            ? patch.aliases
+            : Array.isArray(patch.extraAliases)
+              ? patch.extraAliases.map((s) => ({ name: s }))
+              : (Array.isArray(prevData.aliases) ? prevData.aliases : []);
+          const aliases = rawAliases.slice(0, 10).map((a) => ({
+            name: cleanStr(typeof a === 'string' ? a : (a && a.name), 80),
+            usage: VALID_USAGE.has(a && a.usage) ? a.usage : 'active',
+            note: cleanStr(a && a.note, 250)
+          })).filter((a) => a.name);
+          const parsedPl = parseParentheticalAliases(name);
+          const nextDesc = patch.desc != null || patch.intro != null
+            ? cleanStr(patch.desc != null ? patch.desc : patch.intro, 1200)
+            : (prevData.desc || prevData.intro || '');
+          const nextCogn = VALID_LEVELS.has(patch.cognition)
+            ? patch.cognition
+            : (prevData.cognition || (VALID_USAGE.has(patch.usage) ? patch.usage : prevData.usage) || 'active');
+          const nextUsage = VALID_USAGE.has(patch.usage)
+            ? patch.usage
+            : (nextCogn === 'passive' ? 'passive' : (prevData.usage || 'active'));
+          nextData = Object.assign({}, prevData, {
+            name,
+            mainName: parsedPl.mainName,
+            parenAliases: parsedPl.parenAliases,
+            extraAliases: Array.isArray(patch.extraAliases) ? patch.extraAliases.map((s) => cleanStr(s, 80)).filter(Boolean) : aliases.map((a) => a.name),
+            usage: nextUsage,
+            cognition: nextCogn,
+            aliases,
+            township: cleanStr(patch.township, 32) || prevData.township || detectTownship(lat, lon),
+            category: cleanStr(patch.category, 40) || prevData.category || '其他地景或地標',
+            system: cleanStr(patch.system, 40) || prevData.system || '群眾外包新增點位',
+            lat: Number(lat.toFixed(6)),
+            lon: Number(lon.toFixed(6)),
+            desc: nextDesc,
+            intro: nextDesc
+          });
+        } else {
+          sendJson(req, res, 400, { ok: false, error: '此紀錄類型不支援公開編輯。' });
+          return;
+        }
+
         const remark = formatAdminRemark({ finalConfirmed: false });
 
         let rev = 0;
@@ -1204,8 +1278,8 @@ const server = http.createServer(async (req, res) => {
           rev = bumpRev();
         });
 
-        broadcastAdmin('submission', { id: subId, type: existing.type, isUpdate: true, name: nextData.targetName || '', rev });
-        sendJson(req, res, 200, { ok: true, id: subId, updatedAt: now, rev });
+        broadcastAdmin('submission', { id: subId, type: existing.type, isUpdate: true, name: nextData.targetName || nextData.mainName || nextData.name || '', rev });
+        sendJson(req, res, 200, { ok: true, id: subId, data: nextData, updatedAt: now, rev });
         return;
       }
 
@@ -1247,16 +1321,29 @@ const server = http.createServer(async (req, res) => {
           usage: VALID_USAGE.has(a && a.usage) ? a.usage : 'active',
           note: cleanStr(a && a.note, 250)
         })).filter((a) => a.name);
+        const parsedPl = parseParentheticalAliases(name);
+        const nextCogn = VALID_LEVELS.has(rawData.cognition)
+          ? rawData.cognition
+          : (VALID_USAGE.has(rawData.usage) ? rawData.usage : 'active');
+        const nextUsage = VALID_USAGE.has(rawData.usage)
+          ? rawData.usage
+          : (nextCogn === 'passive' ? 'passive' : 'active');
+        const descTxt = cleanStr(rawData.desc || rawData.intro, 1200);
         cleanData = {
           name,
-          usage: VALID_USAGE.has(rawData.usage) ? rawData.usage : (rawData.cognition === 'passive' ? 'passive' : 'active'),
+          mainName: parsedPl.mainName,
+          parenAliases: parsedPl.parenAliases,
+          extraAliases: Array.isArray(rawData.extraAliases) ? rawData.extraAliases.map((s) => cleanStr(s, 80)).filter(Boolean) : aliases.map((a) => a.name),
+          usage: nextUsage,
+          cognition: nextCogn,
           aliases,
           township: cleanStr(rawData.township, 32) || detectTownship(lat, lon),
           category: cleanStr(rawData.category, 40) || '其他地景或地標',
           system: cleanStr(rawData.system, 40) || '群眾外包新增點位',
           lat: Number(lat.toFixed(6)),
           lon: Number(lon.toFixed(6)),
-          desc: cleanStr(rawData.desc || rawData.intro, 1200)
+          desc: descTxt,
+          intro: descTxt
         };
       } else {
         if (!placeId) {

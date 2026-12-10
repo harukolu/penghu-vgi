@@ -9,8 +9,8 @@
     content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://wmts.nlsc.gov.tw https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://server.arcgisonline.com; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://wmts.nlsc.gov.tw https://*.tile.openstreetmap.org https://tile.openstreetmap.org https://server.arcgisonline.com; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self';"
   />
   <link rel="stylesheet" href="vendor/leaflet.css" />
-  <link rel="stylesheet" href="css/styles.css?v=1.0.3" />
-  <link rel="stylesheet" href="css/admin.css?v=1.0.3" />
+  <link rel="stylesheet" href="css/styles.css?v=1.0.4" />
+  <link rel="stylesheet" href="css/admin.css?v=1.0.4" />
 </head>
 <body>
   <!-- 管理端身分驗證閘門（預設顯示，驗證成功後方始開放控制台與資料庫操作） -->
@@ -93,6 +93,10 @@
             <div class="notice-map-banner">
               <span>
                 <strong>空間點位幾何微調模式（預設臺灣通用電子地圖）：</strong>可直接於地圖按住任一點位標記拖動微調位置，放開後自動更新 WGS84 與 TWD97 座標。
+                <span class="adm-map-legend">
+                  <span class="adm-legend-item"><i class="adm-legend-dot is-official"></i>預載／管理點位</span>
+                  <span class="adm-legend-item"><i class="adm-legend-dot is-crowd"></i>使用者新增點位</span>
+                </span>
               </span>
               <button type="button" id="btn_undo_drag" class="btn btn-secondary btn-sm" disabled style="flex-shrink:0;">復原上一步微調</button>
             </div>
@@ -121,9 +125,10 @@
         <div class="adm-side-col">
           <div style="padding:12px 14px;border-bottom:1px solid var(--basalt-200);display:flex;flex-direction:column;gap:8px;">
             <div style="display:flex;gap:8px;">
-              <input type="search" id="adm_spot_search" class="input-control input-sm" placeholder="檢索點位名稱、別名或鄉市…" />
+              <input type="search" id="adm_spot_search" class="input-control input-sm" placeholder="檢索點位名稱、別名、鄉市或來源…" />
               <button type="button" id="btn_adm_add_spot" class="btn btn-dark btn-sm" style="flex-shrink:0;">＋ 新增基準點位</button>
             </div>
+            <div id="adm_source_filter" class="adm-source-filter"></div>
             <div id="adm_spot_summary" style="font-size:12px;color:var(--basalt-500);font-family:var(--font-mono);"></div>
           </div>
           <div id="adm_spot_list" style="flex:1;overflow-y:auto;padding:10px 14px 20px;"></div>
@@ -177,11 +182,11 @@
 
   <script src="vendor/proj4.js"></script>
   <script src="vendor/leaflet.js"></script>
-  <script src="shared/prod-config.js?v=1.0.3"></script>
+  <script src="shared/prod-config.js?v=1.0.4"></script>
   <script src="shared/penghu-coast.js"></script>
   <script src="shared/nsa-seed.js"></script>
-  <script src="shared/core.js?v=1.0.3"></script>
-  <script src="shared/map-engine.js?v=1.0.3"></script>
-  <script src="js/admin-app.js?v=1.0.3"></script>
+  <script src="shared/core.js?v=1.0.4"></script>
+  <script src="shared/map-engine.js?v=1.0.4"></script>
+  <script src="js/admin-app.js?v=1.0.4"></script>
 </body>
 </html>

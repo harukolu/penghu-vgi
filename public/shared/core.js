@@ -511,6 +511,63 @@
     return '未點選完成送出（前台填答已進入後台待審核佇列）';
   }
 
+  function detectSystemByTownship(township) {
+    const t = String(township || '').trim();
+    if (t === '馬公市') return '馬公本島系統';
+    if (t === '湖西鄉') return '湖西系統';
+    if (t === '白沙鄉') return '北海及白沙系統';
+    if (t === '西嶼鄉') return '西嶼系統';
+    if (t === '望安鄉' || t === '七美鄉') return '南海系統';
+    return '群眾外包新增點位';
+  }
+
+  function getPlaceSourceMeta(place) {
+    const p = place || {};
+    const isCrowd = Boolean(
+      p.isSessionDraft ||
+      p.source === 'crowd' ||
+      String(p.id || '').startsWith('crowd-')
+    );
+    if (isCrowd) {
+      return {
+        code: 'crowd',
+        isUserAdded: true,
+        publicBadge: p.isSessionDraft ? '使用者新增（待審核）' : '使用者新增點位',
+        adminBadge: '使用者新增',
+        introHeading: '使用者補充之點位說明與地名沿革：',
+        badgeClass: 'badge-source-crowd'
+      };
+    }
+    if (p.source === 'admin') {
+      return {
+        code: 'admin',
+        isUserAdded: false,
+        publicBadge: '研究團隊建檔點位',
+        adminBadge: '管理者建檔',
+        introHeading: '研究團隊景點說明與地名背景：',
+        badgeClass: 'badge-source-admin'
+      };
+    }
+    if (p.source === 'csv') {
+      return {
+        code: 'csv',
+        isUserAdded: false,
+        publicBadge: '研究團隊匯入點位',
+        adminBadge: '管理者匯入',
+        introHeading: '研究團隊景點說明與地名背景：',
+        badgeClass: 'badge-source-csv'
+      };
+    }
+    return {
+      code: 'nsa',
+      isUserAdded: false,
+      publicBadge: '澎管處標準景點名稱',
+      adminBadge: '澎管處預載',
+      introHeading: '交通部觀光署澎湖國家風景區管理處景點說明：',
+      badgeClass: 'badge-source-nsa'
+    };
+  }
+
   function normalizePlaceCognition(p) {
     if (!p || typeof p !== 'object') return p;
     if (!p.knowledge || typeof p.knowledge !== 'object') {
@@ -690,7 +747,10 @@
           });
         }
       });
-      const pu = d.usage || 'active';
+      const pc = ['active', 'passive', 'unknown'].includes(d.cognition)
+        ? d.cognition
+        : (d.usage === 'passive' ? 'passive' : 'active');
+      const introTxt = d.desc || d.intro || '';
       places.unshift({
         id: pid,
         name: parsed.mainName,
@@ -700,7 +760,7 @@
         category: d.category || '其他地景或地標',
         lat: Number(d.lat),
         lon: Number(d.lon),
-        intro: d.desc || '',
+        intro: introTxt,
         source: 'crowd',
         status: 'approved',
         subId: sub.id,
@@ -708,23 +768,11 @@
         finalConfirmed: Boolean(sub.finalConfirmed),
         confirmedAt: sub.confirmedAt || '',
         adminRemark: sub.adminRemark,
-        endorsements: 1,
+        endorsements: pc === 'unknown' ? 0 : 1,
         aliases,
-        notes: d.desc
-          ? [{
-              id: `${pid}-nt0`,
-              targetName: parsed.mainName,
-              text: d.desc,
-              role,
-              createdAt: sub.createdAt,
-              sessionId: sub.sessionId || null,
-              subId: sub.id,
-              finalConfirmed: Boolean(sub.finalConfirmed),
-              adminRemark: sub.adminRemark
-            }]
-          : [],
+        notes: [],
         counts: { resident: 0, tourist: 0, scholar: 0, other: 0, [role]: 1 },
-        knowledge: { active: pu === 'passive' ? 0 : 1, passive: pu === 'passive' ? 1 : 0, unknown: 0 },
+        knowledge: { active: pc === 'active' ? 1 : 0, passive: pc === 'passive' ? 1 : 0, unknown: pc === 'unknown' ? 1 : 0 },
         createdByProfile: sub.profile || {},
         createdAt: sub.createdAt,
         updatedAt: nowISO()
@@ -759,8 +807,8 @@
       const au = d.usage || 'active';
       p.aliases.push({
         id: aliasId,
-        name: d.name,
-        kind: '地方俗稱',
+        name: d.name || d.aliasName || '',
+        kind: d.kind || '地方俗稱',
         usage: au,
         role,
         note: d.note || '',
@@ -1738,7 +1786,11 @@
 
     async updateSubmissionData(subId, dataPatch, honeypot) {
       const item = this.subs.find((s) => s.id === subId && s.status === 'pending');
-      if (!item) return null;
+      if (!item) {
+        this.lastError = '找不到可編輯的待審核紀錄（可能已由後台審核）。';
+        return null;
+      }
+      this.lastError = '';
       const editToken = this._editTokens.get(subId) || '';
       const op = async () => {
         if (this.backendMode === 'api') {
@@ -1747,7 +1799,7 @@
             headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
             body: JSON.stringify({ subId, editToken, data: dataPatch, hp_website: honeypot || '' })
           });
-          return r.json().catch(() => ({ ok: false }));
+          return r.json().catch(() => ({ ok: false, error: '解析伺服器回應失敗' }));
         }
         if (this.backendMode === 'supabase') {
           const r = await fetch(this._supaUrl('/rest/v1/rpc/submit_vgi_entry'), {
@@ -1767,12 +1819,14 @@
       };
       const res = await this._sendWithRetry(op, { queueable: false });
       if (res && res.ok) {
-        item.data = Object.assign(item.data || {}, dataPatch || {});
+        const merged = (res.data && typeof res.data === 'object') ? res.data : (dataPatch || {});
+        item.data = Object.assign({}, item.data || {}, merged);
         item.updatedAt = res.updatedAt || nowISO();
         item.finalConfirmed = false;
         item.adminRemark = formatAdminRemark(item);
         return item;
       }
+      this.lastError = (res && res.error) || '更新未能成功同步，請稍後重試。';
       return null;
     },
 
@@ -2306,6 +2360,8 @@
     PENGHU_STUDY_BOUNDARY,
     DEFAULT_SITE_CONFIG,
     parseParentheticalAliases,
+    detectSystemByTownship,
+    getPlaceSourceMeta,
     csvSafeCell,
     parseCsvText,
     buildCsvUploadTemplate,

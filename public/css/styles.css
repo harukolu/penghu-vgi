@@ -615,6 +615,19 @@ html, body {
   box-shadow: 0 0 0 2px rgba(217, 72, 59, 0.45);
 }
 
+.zj-point-circle.is-crowd {
+  border: 2.5px solid #d97706;
+  background: rgba(245, 158, 11, 0.34);
+}
+
+.zj-point-circle.is-crowd .zj-point-dot {
+  background: #b45309;
+}
+
+.zj-point-circle.is-draggable.is-crowd {
+  box-shadow: 0 0 0 2.5px rgba(217, 119, 6, 0.55);
+}
+
 .zj-new-pin-wrap { background: transparent; }
 
 .zj-new-pin-ring {
@@ -957,6 +970,10 @@ html, body {
 .badge-role-tourist { background: var(--role-tourist-bg); color: var(--role-tourist-fg); }
 .badge-role-scholar { background: var(--role-scholar-bg); color: var(--role-scholar-fg); }
 .badge-role-other { background: var(--role-other-bg); color: var(--role-other-fg); }
+.badge-source-crowd { background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; }
+.badge-source-nsa { background: var(--navy-50); color: var(--navy-800); border: 1px solid var(--navy-100); }
+.badge-source-admin,
+.badge-source-csv { background: #ecfeff; color: #155e75; border: 1px solid #a5f3fc; }
 
 .placing-guide-box {
   padding: 20px 16px;
@@ -1018,6 +1035,10 @@ html, body {
   font-size: 13px;
   color: var(--basalt-700);
   line-height: 1.65;
+}
+.nsa-intro-card.is-crowd-intro {
+  border-left-color: #d97706;
+  background: #fffbeb;
 }
 .detail-action-stack { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
 

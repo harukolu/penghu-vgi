@@ -21,6 +21,8 @@
     PENGHU_TOWNSHIP_VIEWS,
     DEFAULT_SITE_CONFIG,
     parseParentheticalAliases,
+    detectSystemByTownship,
+    getPlaceSourceMeta,
     normalizePlaceCognition,
     ProdStore,
     uid
@@ -48,6 +50,8 @@
     panelView: 'home', // 'home' | 'detail' | 'placing' | 'add_place'
     selectedPlaceId: null,
     detailSubView: 'overview', // 'overview' | 'add_variant' | 'add_note'
+    editingSubId: null,
+    editingPlaceSubId: null,
     basemap: 'nlsc_emap',
     vizMode: 'points', // 'points' | 'heat' | 'both'
     heatRole: 'all',
@@ -369,6 +373,7 @@
     for (const p of places) {
       const isSel = p.id === state.selectedPlaceId;
       const isMyNew = Boolean(p.isSessionDraft || state.mySessionPlaceIds.has(p.id));
+      const isCrowd = getPlaceSourceMeta(p).isUserAdded;
       const aliasCount = (p.aliases || []).length;
       const labelTxt = `${p.name}${aliasCount > 0 ? ` (+${aliasCount})` : ''}${isMyNew ? ' [本次新增]' : ''}`;
 
@@ -377,7 +382,7 @@
           className: 'zj-point-icon',
           iconSize: [24, 24],
           iconAnchor: [12, 12],
-          html: `<div class="zj-point-circle ${isSel ? 'is-selected' : ''} ${isMyNew ? 'is-pending' : ''}"><span class="zj-point-dot"></span></div>`
+          html: `<div class="zj-point-circle ${isSel ? 'is-selected' : ''} ${isMyNew ? 'is-pending' : (isCrowd ? 'is-crowd' : '')}"><span class="zj-point-dot"></span></div>`
         })
       });
 
@@ -500,6 +505,40 @@
     renderPanel();
   }
 
+  function openEditPlaceSub(subId, focusSelector) {
+    const sub = state.mySessionSubsMap.get(subId) || ProdStore.subs.find((s) => s.id === subId);
+    if (!sub || sub.type !== 'place') return;
+    if (sub.status !== 'pending') {
+      showToast('此新增點位已完成後台審核，無法由公開前台修改。', 'warn');
+      return;
+    }
+    const draftPlace = state.localDraftPlaces.find((dp) => dp.draftSubId === subId || dp.id === sub.placeId);
+    const d = sub.data || {};
+    const lat = Number(d.lat);
+    const lon = Number(d.lon);
+
+    state.editingSubId = null;
+    state.editingPlaceSubId = subId;
+    state.selectedPlaceId = draftPlace ? draftPlace.id : (sub.placeId || null);
+    state.detailSubView = 'overview';
+    state.panelView = 'add_place';
+
+    if (isFinite(lat) && isFinite(lon)) {
+      setDraftCoord(lat, lon, false);
+      if (map) map.flyTo([lat, lon], Math.max(map.getZoom(), 14), { duration: 0.45 });
+    }
+    setMobileTab('list');
+    renderPanel();
+    refreshMapLayers();
+
+    if (focusSelector) {
+      setTimeout(() => {
+        const el = $(focusSelector);
+        if (el && typeof el.focus === 'function') el.focus();
+      }, 60);
+    }
+  }
+
   function proceedToNewPointForm() {
     openAddPlaceForm();
   }
@@ -550,6 +589,8 @@
     requireIdentity(() => {
       state.selectedPlaceId = null;
       state.detailSubView = 'overview';
+      state.editingSubId = null;
+      state.editingPlaceSubId = null;
       state.panelView = 'placing';
       state.draftCoord = null;
       if (placingMarker && map && map.hasLayer(placingMarker)) {
@@ -626,6 +667,8 @@
   function selectPlace(placeId, flyToMap) {
     state.selectedPlaceId = placeId;
     state.detailSubView = 'overview';
+    state.editingSubId = null;
+    state.editingPlaceSubId = null;
     state.panelView = 'detail';
     clearPlacingMarker();
     const p = findDisplayPlace(placeId);
@@ -640,6 +683,8 @@
   function backToHome() {
     state.selectedPlaceId = null;
     state.detailSubView = 'overview';
+    state.editingSubId = null;
+    state.editingPlaceSubId = null;
     state.panelView = 'home';
     clearPlacingMarker();
     renderPanel();
@@ -804,14 +849,39 @@
     }
 
     if (state.panelView === 'add_place') {
-      const dc = state.draftCoord || { lat: 23.565, lon: 119.575 };
+      const editingSub = state.editingPlaceSubId
+        ? (state.mySessionSubsMap.get(state.editingPlaceSubId) || ProdStore.subs.find((s) => s.id === state.editingPlaceSubId))
+        : null;
+      const editingData = editingSub && editingSub.data ? editingSub.data : null;
+      const draftTarget = state.editingPlaceSubId
+        ? state.localDraftPlaces.find((dp) => dp.draftSubId === state.editingPlaceSubId || (editingSub && dp.id === editingSub.placeId))
+        : null;
+
+      const dc = state.draftCoord || (editingData ? { lat: Number(editingData.lat), lon: Number(editingData.lon) } : { lat: 23.565, lon: 119.575 });
       const c = Coord.format(dc.lat, dc.lon);
-      const autoTown = Coord.detectTownship(dc.lat, dc.lon);
+      const initTown = editingData ? (editingData.township || Coord.detectTownship(dc.lat, dc.lon)) : Coord.detectTownship(dc.lat, dc.lon);
+      const initCat = editingData ? (editingData.category || CATEGORIES[0]) : CATEGORIES[0];
+      const initSys = editingData ? (editingData.system || detectSystemByTownship(initTown)) : detectSystemByTownship(initTown);
+      const initName = editingData ? (editingData.name || editingData.mainName || '') : '';
+      const initAliases = editingData
+        ? (Array.isArray(editingData.extraAliases)
+            ? editingData.extraAliases.join('、')
+            : (editingData.aliases || [])
+                .map((a) => (typeof a === 'string' ? a : (a && a.name) || ''))
+                .filter((nm) => nm && !(editingData.parenAliases || []).includes(nm))
+                .join('、'))
+        : '';
+      const initCogn = editingData
+        ? (editingData.cognition || (editingData.usage === 'passive' ? 'passive' : 'active'))
+        : COGNITION_LEVELS[0].key;
+      const initIntro = editingData ? (editingData.desc || editingData.intro || '') : '';
+      const isEditingPlace = Boolean(editingSub);
+
       body.innerHTML = `
         <div class="detail-top-bar" style="gap:6px;flex-wrap:wrap;">
-          <button type="button" id="btn_cancel_new_top" class="btn btn-secondary btn-sm">‹ 返回地名總覽</button>
+          <button type="button" id="btn_cancel_new_top" class="btn btn-secondary btn-sm">${isEditingPlace && draftTarget ? '‹ 返回點位詳情' : '‹ 返回地名總覽'}</button>
           ${isMobilePickerEnv() ? '<button type="button" id="btn_mobile_repin" class="btn btn-secondary btn-sm">返回地圖微調點位</button>' : ''}
-          <span class="badge badge-alias">新增空間點位</span>
+          <span class="badge ${isEditingPlace ? 'badge-source-crowd' : 'badge-alias'}">${isEditingPlace ? '修改本次新增點位' : '新增空間點位'}</span>
         </div>
 
         <div class="coord-readout-card">
@@ -842,56 +912,64 @@
         <form id="form_add_place">
           <div class="form-group">
             <label for="np_name" class="form-label">地名／景點主名稱 *（若含括號將自動萃取為「別名」）</label>
-            <input id="np_name" class="input-control" placeholder="例如：菜宅內海口(內垵北港)" required />
+            <input id="np_name" class="input-control" value="${esc(initName)}" placeholder="例如：菜宅內海口(內垵北港)" required />
           </div>
           <div class="form-group">
             <label for="np_alias" class="form-label">並存別名或地方俗稱（選填，多筆請以頓號「、」分隔）</label>
-            <input id="np_alias" class="input-control" placeholder="例如：頂港仔、舊碼頭邊" />
+            <input id="np_alias" class="input-control" value="${esc(initAliases)}" placeholder="例如：頂港仔、舊碼頭邊" />
           </div>
           <div class="form-row-3">
             <div class="form-group">
               <label for="np_town" class="form-label">鄉市別</label>
               <select id="np_town" class="select-control select-sm">
-                ${TOWNSHIPS.map((t) => `<option value="${esc(t)}" ${t === autoTown ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+                ${TOWNSHIPS.map((t) => `<option value="${esc(t)}" ${t === initTown ? 'selected' : ''}>${esc(t)}</option>`).join('')}
               </select>
             </div>
             <div class="form-group">
               <label for="np_cat" class="form-label">地景分類</label>
               <select id="np_cat" class="select-control select-sm">
-                ${CATEGORIES.map((k) => `<option value="${esc(k)}">${esc(k)}</option>`).join('')}
+                ${CATEGORIES.map((k) => `<option value="${esc(k)}" ${k === initCat ? 'selected' : ''}>${esc(k)}</option>`).join('')}
               </select>
             </div>
             <div class="form-group">
               <label for="np_sys" class="form-label">空間分區</label>
               <select id="np_sys" class="select-control select-sm">
-                ${SYSTEMS.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join('')}
+                ${SYSTEMS.map((s) => `<option value="${esc(s)}" ${s === initSys ? 'selected' : ''}>${esc(s)}</option>`).join('')}
               </select>
             </div>
           </div>
           <div class="form-group">
             <label class="form-label">您對此新增地名之使用認知度</label>
             <div class="radio-inline-group">
-              ${COGNITION_LEVELS.map((cl, i) => `
-                <label class="radio-label"><input type="radio" name="np_cogn" value="${esc(cl.key)}" ${i === 0 ? 'checked' : ''} /><span>${esc(cl.label)}</span></label>
+              ${COGNITION_LEVELS.map((cl) => `
+                <label class="radio-label"><input type="radio" name="np_cogn" value="${esc(cl.key)}" ${initCogn === cl.key ? 'checked' : ''} /><span>${esc(cl.label)}</span></label>
               `).join('')}
             </div>
           </div>
           <div class="form-group">
             <label for="np_intro" class="form-label">地名源流、口述典故或田野備註（選填）</label>
-            <textarea id="np_intro" class="textarea-control" rows="3" placeholder="可簡述當地人如何稱呼此處、地名典故或使用情景…"></textarea>
+            <textarea id="np_intro" class="textarea-control" rows="3" placeholder="可簡述當地人如何稱呼此處、地名典故或使用情景…">${esc(initIntro)}</textarea>
           </div>
           <div class="moderation-hint-box">
-            填答說明：按下儲存後即會納入本次個人填答清冊並送往後台管理員審核；所有地名填答完成後，請按「確認送出」完成調查回饋。
+            填答說明：${isEditingPlace ? '儲存修改後將同步更新您本次待審核紀錄與清冊內容；所有地名填答完成後，請按「確認送出」完成調查回饋。' : '按下儲存後即會納入本次個人填答清冊並送往後台管理員審核；所有地名填答完成後，請按「確認送出」完成調查回饋。'}
           </div>
           <div style="display:flex;gap:8px;">
-            <button type="submit" id="btn_submit_new_place" class="btn btn-dark" style="flex:1;">儲存此筆新點位</button>
+            <button type="submit" id="btn_submit_new_place" class="btn btn-dark" style="flex:1;">${isEditingPlace ? '儲存點位修改' : '儲存此筆新點位'}</button>
             <button type="button" id="btn_cancel_new_bottom" class="btn btn-secondary">取消</button>
           </div>
         </form>
       `;
 
-      $('#btn_cancel_new_top').addEventListener('click', backToHome);
-      $('#btn_cancel_new_bottom').addEventListener('click', backToHome);
+      const cancelPlaceEdit = () => {
+        if (isEditingPlace && draftTarget) {
+          state.editingPlaceSubId = null;
+          selectPlace(draftTarget.id, false);
+        } else {
+          backToHome();
+        }
+      };
+      $('#btn_cancel_new_top').addEventListener('click', cancelPlaceEdit);
+      $('#btn_cancel_new_bottom').addEventListener('click', cancelPlaceEdit);
       if ($('#btn_mobile_repin')) {
         $('#btn_mobile_repin').addEventListener('click', () => {
           state.panelView = 'placing';
@@ -903,6 +981,14 @@
       $('#btn_toggle_manual_coord').addEventListener('click', () => {
         state.showManualCoords = !state.showManualCoords;
         renderPanel();
+      });
+
+      let sysTouched = Boolean(editingData);
+      $('#np_sys').addEventListener('change', () => { sysTouched = true; });
+      $('#np_town').addEventListener('change', () => {
+        if (!sysTouched && $('#np_sys')) {
+          $('#np_sys').value = detectSystemByTownship($('#np_town').value);
+        }
       });
 
       if (state.showManualCoords) {
@@ -932,9 +1018,9 @@
         if (checkHoneypotTriggered()) return;
         const rawName = ($('#np_name').value || '').trim();
         if (!rawName) { showToast('請輸入地名或景點主名稱', 'warn'); return; }
-        const curCoord = state.draftCoord || { lat: 23.565, lon: 119.575 };
-        if (curCoord.lat < 22.9 || curCoord.lat > 24.1 || curCoord.lon < 119.0 || curCoord.lon > 120.0) {
-          showToast('座標超出澎湖群島調查範圍（約 23.1°–23.9°N, 119.2°–119.8°E），請重新調整定位。', 'warn');
+        const curCoord = state.draftCoord || dc;
+        if (curCoord.lat < 23.05 || curCoord.lat > 23.95 || curCoord.lon < 119.15 || curCoord.lon > 119.90) {
+          showToast('座標超出澎湖群島調查範圍（約 23.05°–23.95°N, 119.15°–119.90°E），請重新調整定位。', 'warn');
           return;
         }
         const parsed = parseParentheticalAliases(rawName);
@@ -957,13 +1043,52 @@
             category: $('#np_cat').value,
             township: $('#np_town').value,
             system: $('#np_sys').value,
-            lat: curCoord.lat,
-            lon: curCoord.lon,
+            lat: Number(curCoord.lat.toFixed(6)),
+            lon: Number(curCoord.lon.toFixed(6)),
             desc: ($('#np_intro').value || '').trim(),
             intro: ($('#np_intro').value || '').trim(),
             usage: cogn === 'passive' ? 'passive' : 'active',
             cognition: cogn
           };
+
+          if (editingSub) {
+            const updated = await ProdStore.updateSubmissionData(editingSub.id, payload, getHpValue());
+            if (!updated) {
+              showToast(ProdStore.lastError || '更新此點位內容未能成功同步，請稍後重試。', 'warn');
+              return;
+            }
+            state.mySessionSubsMap.set(editingSub.id, updated);
+            state.sessionCheckedOut = false;
+            const nextAliases = [
+              ...parsed.parenAliases.map((a) => ({ id: uid('al'), name: a, kind: '別名', knowledge: { active: 0, passive: 0, unknown: 0 } })),
+              ...extraAliases.map((a) => ({ id: uid('al'), name: a, kind: '地方俗稱', knowledge: { active: 0, passive: 0, unknown: 0 } }))
+            ];
+            if (draftTarget) {
+              draftTarget.name = parsed.mainName;
+              draftTarget.category = payload.category;
+              draftTarget.township = payload.township;
+              draftTarget.system = payload.system;
+              draftTarget.lat = payload.lat;
+              draftTarget.lon = payload.lon;
+              draftTarget.intro = payload.intro;
+              draftTarget.source = 'crowd';
+              draftTarget.knowledge = {
+                active: cogn === 'active' ? 1 : 0,
+                passive: cogn === 'passive' ? 1 : 0,
+                unknown: cogn === 'unknown' ? 1 : 0
+              };
+              draftTarget.endorsements = cogn === 'unknown' ? 0 : 1;
+              draftTarget.aliases = nextAliases;
+            }
+            state.editingPlaceSubId = null;
+            clearPlacingMarker();
+            updateSessionSubmitBar();
+            showToast(`已更新點位「${parsed.mainName}」內容`, 'success');
+            if (draftTarget) selectPlace(draftTarget.id, true);
+            else backToHome();
+            return;
+          }
+
           const sub = await ProdStore.submitForReview('place', payload, sessionProfile, null, clientSessionId, getHpValue());
           if (!sub || !sub.synced) {
             showToast((sub && sub.error) || '資料傳送尚未成功，請檢查網路連線後重試。', 'warn');
@@ -974,6 +1099,7 @@
           state.mySessionSubsMap.set(sub.id, sub);
           const draftPlace = {
             id: sub.placeId || uid('pl_draft'),
+            draftSubId: sub.id,
             name: parsed.mainName,
             category: payload.category,
             township: payload.township,
@@ -981,8 +1107,9 @@
             lat: payload.lat,
             lon: payload.lon,
             intro: payload.intro,
+            source: 'crowd',
             knowledge: { active: cogn === 'active' ? 1 : 0, passive: cogn === 'passive' ? 1 : 0, unknown: cogn === 'unknown' ? 1 : 0 },
-            endorsements: cogn === 'active' ? 1 : 0,
+            endorsements: cogn === 'unknown' ? 0 : 1,
             counts: { [sessionProfile ? sessionProfile.role : 'other']: 1 },
             aliases: [...parsed.parenAliases.map((a) => ({ id: uid('al'), name: a, kind: '別名', knowledge: { active: 0, passive: 0, unknown: 0 } })), ...extraAliases.map((a) => ({ id: uid('al'), name: a, kind: '地方俗稱', knowledge: { active: 0, passive: 0, unknown: 0 } }))],
             isSessionDraft: true
@@ -1010,48 +1137,62 @@
       }
 
       if (state.detailSubView === 'add_variant') {
+        const editingSub = state.editingSubId
+          ? (state.mySessionSubsMap.get(state.editingSubId) || ProdStore.subs.find((s) => s.id === state.editingSubId))
+          : null;
+        const ed = editingSub && editingSub.type === 'alias' ? (editingSub.data || {}) : null;
+        const initKind = ed ? (ed.kind || '地方俗稱') : '地方俗稱';
+        const initVarName = ed ? (ed.name || ed.aliasName || '') : '';
+        const initUsage = ed ? (ed.usage === 'passive' ? 'passive' : 'active') : 'active';
+        const initVarNote = ed ? (ed.note || '') : '';
+        const isEditingVar = Boolean(ed);
+
         body.innerHTML = `
           <div class="detail-top-bar">
             <button type="button" id="btn_subview_back" class="btn btn-secondary btn-sm">‹ 返回點位詳情</button>
-            <span class="badge badge-alias">新增地名變體／俗稱</span>
+            <span class="badge ${isEditingVar ? 'badge-source-crowd' : 'badge-alias'}">${isEditingVar ? '修改地名變體／俗稱' : '新增地名變體／俗稱'}</span>
           </div>
           <div class="toponym-entry-card" style="padding-top:4px;">
-            <h2 class="toponym-title" style="font-size:17px;">為「${esc(p.name)}」補充並存別名或地方俗稱</h2>
+            <h2 class="toponym-title" style="font-size:17px;">${isEditingVar ? '修改' : '為'}「${esc(p.name)}」${isEditingVar ? '已補充之別名或地方俗稱' : '補充並存別名或地方俗稱'}</h2>
             <p style="font-size:12.5px;color:var(--basalt-500);margin:4px 0 0;">歡迎記錄當地漁民、長輩或社群對此空間點位之不同稱呼與口語慣用語。</p>
           </div>
           <form id="form_add_variant" style="margin-top:12px;">
             <div class="form-group">
               <label for="sv_var_kind" class="form-label">名實性質</label>
               <select id="sv_var_kind" class="select-control">
-                <option value="地方俗稱">地方俗稱（口語慣稱／在地別稱）</option>
-                <option value="別名">並存別名（文獻別稱／舊稱）</option>
+                <option value="地方俗稱" ${initKind === '地方俗稱' ? 'selected' : ''}>地方俗稱（口語慣稱／在地別稱）</option>
+                <option value="別名" ${initKind === '別名' ? 'selected' : ''}>並存別名（文獻別稱／舊稱）</option>
               </select>
             </div>
             <div class="form-group">
               <label for="sv_var_name" class="form-label">地名變體或俗稱內容 *</label>
-              <input id="sv_var_name" class="input-control" placeholder="例如：內垵北港、菜宅邊" required />
+              <input id="sv_var_name" class="input-control" value="${esc(initVarName)}" placeholder="例如：內垵北港、菜宅邊" required />
             </div>
             <div class="form-group">
               <label class="form-label">您對此稱呼之使用情形</label>
               <div class="radio-inline-group">
-                <label class="radio-label"><input type="radio" name="sv_var_usage" value="active" checked /><span>平常會使用或主動提及</span></label>
-                <label class="radio-label"><input type="radio" name="sv_var_usage" value="passive" /><span>聽過但較少使用</span></label>
+                <label class="radio-label"><input type="radio" name="sv_var_usage" value="active" ${initUsage === 'active' ? 'checked' : ''} /><span>平常會使用或主動提及</span></label>
+                <label class="radio-label"><input type="radio" name="sv_var_usage" value="passive" ${initUsage === 'passive' ? 'checked' : ''} /><span>聽過但較少使用</span></label>
               </div>
             </div>
             <div class="form-group">
               <label for="sv_var_note" class="form-label">語境說明、世代差異或口述來源（選填）</label>
-              <textarea id="sv_var_note" class="textarea-control" rows="3" placeholder="例如：長輩或討海人習慣這樣稱呼…"></textarea>
+              <textarea id="sv_var_note" class="textarea-control" rows="3" placeholder="例如：長輩或討海人習慣這樣稱呼…">${esc(initVarNote)}</textarea>
             </div>
             <div class="moderation-hint-box">
-              提交後將先行保留於後台待審核佇列，並即時累計至您本次填答紀錄清冊。
+              ${isEditingVar ? '修改後將同步更新後台待審核佇列與您本次填答清冊內之內容。' : '提交後將先行保留於後台待審核佇列，並即時累計至您本次填答紀錄清冊。'}
             </div>
             <div style="display:flex;gap:8px;">
-              <button type="submit" id="btn_submit_variant" class="btn btn-dark" style="flex:1;">儲存並計入本次清冊</button>
+              <button type="submit" id="btn_submit_variant" class="btn btn-dark" style="flex:1;">${isEditingVar ? '儲存修改' : '儲存並計入本次清冊'}</button>
               <button type="button" id="btn_cancel_subview" class="btn btn-secondary">取消</button>
             </div>
           </form>
         `;
-        const goOverview = () => { state.detailSubView = 'overview'; renderPanel(); };
+        const goOverview = () => {
+          state.editingSubId = null;
+          state.detailSubView = 'overview';
+          renderPanel();
+        };
         $('#btn_subview_back').addEventListener('click', goOverview);
         $('#btn_cancel_subview').addEventListener('click', goOverview);
         enhanceMobileSelects(body);
@@ -1066,6 +1207,24 @@
           const btn = $('#btn_submit_variant');
           btn.disabled = true;
           try {
+            if (isEditingVar && editingSub) {
+              const updated = await ProdStore.updateSubmissionData(
+                editingSub.id,
+                { name: aliasName, aliasName, targetName: p.name, kind, usage, cognition: usage, note },
+                getHpValue()
+              );
+              if (!updated) {
+                showToast(ProdStore.lastError || '更新未能成功同步，請檢查連線後再試。', 'warn');
+                return;
+              }
+              state.mySessionSubsMap.set(editingSub.id, updated);
+              state.sessionCheckedOut = false;
+              updateSessionSubmitBar();
+              showToast(`已更新「${aliasName}」內容`, 'success');
+              goOverview();
+              return;
+            }
+
             const sub = await ProdStore.submitForReview(
               'alias',
               { name: aliasName, aliasName, targetName: p.name, kind, usage, cognition: usage, note },
@@ -1092,30 +1251,41 @@
       }
 
       if (state.detailSubView === 'add_note') {
+        const editingSub = state.editingSubId
+          ? (state.mySessionSubsMap.get(state.editingSubId) || ProdStore.subs.find((s) => s.id === state.editingSubId))
+          : null;
+        const ed = editingSub && editingSub.type === 'note' ? (editingSub.data || {}) : null;
+        const initNoteTxt = ed ? (ed.note || '') : '';
+        const isEditingNote = Boolean(ed);
+
         body.innerHTML = `
           <div class="detail-top-bar">
             <button type="button" id="btn_subview_back" class="btn btn-secondary btn-sm">‹ 返回點位詳情</button>
-            <span class="badge badge-alias">新增地名源流與田野備註</span>
+            <span class="badge ${isEditingNote ? 'badge-source-crowd' : 'badge-alias'}">${isEditingNote ? '修改地名源流與田野備註' : '新增地名源流與田野備註'}</span>
           </div>
           <div class="toponym-entry-card" style="padding-top:4px;">
-            <h2 class="toponym-title" style="font-size:17px;">為「${esc(p.name)}」補充地名源流與田野備註</h2>
+            <h2 class="toponym-title" style="font-size:17px;">${isEditingNote ? '修改' : '為'}「${esc(p.name)}」${isEditingNote ? '已提交之田野備註' : '補充地名源流與田野備註'}</h2>
             <p style="font-size:12.5px;color:var(--basalt-500);margin:4px 0 0;">歡迎記載地名命名由來、自然地景演變、地方記憶或訪談摘要。</p>
           </div>
           <form id="form_add_note" style="margin-top:12px;">
             <div class="form-group">
               <label for="sv_note_text" class="form-label">地名源流、口述典故或田野考察內容 *</label>
-              <textarea id="sv_note_text" class="textarea-control" rows="4" placeholder="請描述此地名之由來、空間界線認知或地方文化典故…" required></textarea>
+              <textarea id="sv_note_text" class="textarea-control" rows="4" placeholder="請描述此地名之由來、空間界線認知或地方文化典故…" required>${esc(initNoteTxt)}</textarea>
             </div>
             <div class="moderation-hint-box">
-              提交後將先行保留於後台待審核佇列，並即時累計至您本次填答紀錄清冊。
+              ${isEditingNote ? '修改後將同步更新後台待審核佇列與您本次填答清冊內之內容。' : '提交後將先行保留於後台待審核佇列，並即時累計至您本次填答紀錄清冊。'}
             </div>
             <div style="display:flex;gap:8px;">
-              <button type="submit" id="btn_submit_note" class="btn btn-dark" style="flex:1;">儲存備註並計入清冊</button>
+              <button type="submit" id="btn_submit_note" class="btn btn-dark" style="flex:1;">${isEditingNote ? '儲存備註修改' : '儲存備註並計入清冊'}</button>
               <button type="button" id="btn_cancel_subview" class="btn btn-secondary">取消</button>
             </div>
           </form>
         `;
-        const goOverview = () => { state.detailSubView = 'overview'; renderPanel(); };
+        const goOverview = () => {
+          state.editingSubId = null;
+          state.detailSubView = 'overview';
+          renderPanel();
+        };
         $('#btn_subview_back').addEventListener('click', goOverview);
         $('#btn_cancel_subview').addEventListener('click', goOverview);
         $('#form_add_note').addEventListener('submit', async (ev) => {
@@ -1126,6 +1296,24 @@
           const btn = $('#btn_submit_note');
           btn.disabled = true;
           try {
+            if (isEditingNote && editingSub) {
+              const updated = await ProdStore.updateSubmissionData(
+                editingSub.id,
+                { targetName: p.name, note: noteTxt, kind: '田野備註' },
+                getHpValue()
+              );
+              if (!updated) {
+                showToast(ProdStore.lastError || '更新未能成功同步，請檢查連線後再試。', 'warn');
+                return;
+              }
+              state.mySessionSubsMap.set(editingSub.id, updated);
+              state.sessionCheckedOut = false;
+              updateSessionSubmitBar();
+              showToast('已更新田野備註內容', 'success');
+              goOverview();
+              return;
+            }
+
             const sub = await ProdStore.submitForReview(
               'note',
               { targetName: p.name, note: noteTxt, kind: '田野備註' },
@@ -1152,12 +1340,17 @@
       }
 
       normalizePlaceCognition(p);
+      const srcMeta = getPlaceSourceMeta(p);
       const pk = p.knowledge || { active: 0, passive: 0, unknown: 0 };
       const c = Coord.format(p.lat, p.lon);
       const roles = getRolesMap();
       const roleCounts = p.counts || {};
       const mainVoteKey = `${p.id}:main`;
-      const myMainVote = state.myCognitionVotes[mainVoteKey]?.level || '';
+      const isDraftPlace = Boolean(p.isSessionDraft && p.draftSubId);
+      const draftSubObj = isDraftPlace ? (state.mySessionSubsMap.get(p.draftSubId) || ProdStore.subs.find((s) => s.id === p.draftSubId)) : null;
+      const myMainVote = isDraftPlace
+        ? ((draftSubObj && draftSubObj.data && draftSubObj.data.cognition) || (pk.active ? 'active' : pk.passive ? 'passive' : 'unknown'))
+        : (state.myCognitionVotes[mainVoteKey]?.level || '');
 
       const myPendingSubs = Array.from(state.mySessionSubsMap.values()).filter(
         (s) => s && s.placeId === p.id && s.status !== 'rejected' && s.status !== 'approved'
@@ -1166,25 +1359,32 @@
         (s) => s.type === 'alias' && !(p.aliases || []).some((a) => a.name === (s.data && (s.data.name || s.data.aliasName)))
       );
       const myPendingNotes = myPendingSubs.filter((s) => s.type === 'note');
-      const approvedNotes = Array.isArray(p.notes) ? p.notes : [];
+      const introTrim = String(p.intro || '').trim();
+      const rawApprovedNotes = Array.isArray(p.notes) ? p.notes : [];
+      const approvedNotes = srcMeta.isUserAdded && introTrim
+        ? rawApprovedNotes.filter((n) => String(typeof n === 'string' ? n : (n && (n.note || n.text)) || '').trim() !== introTrim)
+        : rawApprovedNotes;
 
       body.innerHTML = `
-        <div class="detail-top-bar">
+        <div class="detail-top-bar" style="gap:6px;flex-wrap:wrap;">
           <button type="button" id="btn_detail_back" class="btn btn-secondary btn-sm">‹ 返回地名總覽</button>
-          <span class="input-freq-badge">累計 ${ProdStore.totalCount(p)} 筆</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            ${isDraftPlace ? '<button type="button" id="btn_edit_draft_place" class="btn btn-dark btn-sm">修改點位內容</button>' : ''}
+            <span class="input-freq-badge">累計 ${ProdStore.totalCount(p)} 筆</span>
+          </div>
         </div>
 
         <div class="detail-meta-strip">
           <span class="badge badge-alias">${esc(p.township)}</span>
           <span class="badge badge-alias">${esc(p.category)}</span>
           <span class="badge badge-alias">${esc(p.system)}</span>
-          ${p.isSessionDraft ? '<span class="badge badge-pending">本次新登記點位</span>' : ''}
+          ${isDraftPlace ? '<span class="badge badge-pending">待後台審核（可修改）</span>' : ''}
         </div>
 
         <div class="toponym-entry-card">
           <div class="toponym-heading-row">
             <h2 class="toponym-title">${esc(p.name)}</h2>
-            <span class="badge badge-approved">${p.isSessionDraft ? '群眾新增點位' : '澎管處標準景點名稱'}</span>
+            <span class="badge ${srcMeta.isUserAdded ? 'badge-source-crowd' : (srcMeta.code === 'nsa' ? 'badge-approved' : srcMeta.badgeClass)}">${esc(srcMeta.publicBadge)}</span>
           </div>
           <div class="cogn-vote-block">
             <div class="cogn-header-row">
@@ -1194,7 +1394,7 @@
             <div class="cogn-btn-group">
               ${COGNITION_LEVELS.map((cl) => {
                 const isMine = myMainVote === cl.key;
-                const displayNum = (pk[cl.key] || 0) + (isMine ? 1 : 0);
+                const displayNum = isDraftPlace ? (isMine ? 1 : 0) : ((pk[cl.key] || 0) + (isMine ? 1 : 0));
                 const selCls = isMine ? `is-${cl.key}` : '';
                 return `
                   <button type="button" class="cogn-btn ${selCls}" data-vote-target="main" data-vote-id="${esc(p.id)}" data-vote-name="${esc(p.name)}" data-vote-lvl="${esc(cl.key)}">
@@ -1211,11 +1411,22 @@
         <div style="margin-top:10px;">
           <div class="sidebar-section-head">
             <h3 class="sidebar-section-title">並存別名與地方俗稱（${(p.aliases || []).length + myPendingAliases.length} 筆）</h3>
+            ${isDraftPlace ? '<button type="button" id="btn_draft_edit_alias" class="link-inline-btn">修改別名／俗稱</button>' : ''}
           </div>
           ${
             (p.aliases || []).length || myPendingAliases.length
               ? (p.aliases || [])
                   .map((a) => {
+                    if (isDraftPlace) {
+                      return `
+                        <div class="toponym-entry-card" style="background:var(--sand-50);border-color:var(--basalt-200);padding:9px 11px;border-radius:var(--radius-sm);margin-top:6px;">
+                          <div class="toponym-heading-row">
+                            <strong style="font-size:15px;color:var(--basalt-900);">${esc(a.name)}</strong>
+                            <span class="badge ${a.kind === '別名' ? 'badge-alias' : 'badge-pending'}">${esc(a.kind || '地方俗稱')}</span>
+                          </div>
+                        </div>
+                      `;
+                    }
                     const ak = a.knowledge || { active: a.endorsements || 0, passive: 0, unknown: 0 };
                     const aKey = `${p.id}:al:${a.id || a.name}`;
                     const myAlVote = state.myCognitionVotes[aKey]?.level || '';
@@ -1261,6 +1472,7 @@
                           <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
                             <span class="badge badge-pending">本次填答（待審核）</span>
                             <span class="badge ${d.kind === '別名' ? 'badge-alias' : 'badge-approved'}">${esc(d.kind || '地方俗稱')}</span>
+                            <button type="button" class="btn btn-secondary btn-sm" data-edit-alias-sub="${esc(s.id)}">修改</button>
                           </div>
                         </div>
                         ${d.note ? `<p class="bullet-note">${esc(d.note)}</p>` : ''}
@@ -1268,13 +1480,19 @@
                     `;
                   })
                   .join('')
-              : '<div style="padding:10px 12px;font-size:12.5px;color:var(--basalt-500);background:var(--sand-50);border-radius:var(--radius-sm);">目前尚無別名或地方俗稱紀錄，歡迎點擊下方按鈕補充在地稱呼。</div>'
+              : '<div style="padding:10px 12px;font-size:12.5px;color:var(--basalt-500);background:var(--sand-50);border-radius:var(--radius-sm);">目前尚無別名或地方俗稱紀錄。</div>'
           }
         </div>
 
         ${
           p.intro
-            ? `<div class="nsa-intro-card"><strong>交通部觀光署澎湖國家風景區管理處景點說明：</strong><br />${esc(p.intro)}</div>`
+            ? `<div class="nsa-intro-card ${srcMeta.isUserAdded ? 'is-crowd-intro' : ''}">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+                  <strong>${esc(srcMeta.introHeading)}</strong>
+                  ${isDraftPlace ? '<button type="button" id="btn_draft_edit_intro" class="link-inline-btn">修改說明</button>' : ''}
+                </div>
+                <div>${esc(p.intro)}</div>
+              </div>`
             : ''
         }
 
@@ -1290,12 +1508,15 @@
                 myPendingNotes
                   .map((s) => `
                     <div class="nsa-intro-card" style="margin:6px 0 0;background:var(--navy-50);border-color:var(--navy-100);">
-                      <span class="badge badge-pending" style="margin-bottom:4px;">本次填答（待審核備註）</span><br />
-                      ${esc((s.data && s.data.note) || '')}
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+                        <span class="badge badge-pending">本次填答（待審核備註）</span>
+                        <button type="button" class="btn btn-secondary btn-sm" data-edit-note-sub="${esc(s.id)}">修改</button>
+                      </div>
+                      <div>${esc((s.data && s.data.note) || '')}</div>
                     </div>
                   `)
                   .join('')
-              : '<div style="padding:9px 11px;font-size:12.5px;color:var(--basalt-500);background:var(--sand-50);border-radius:var(--radius-sm);">尚無田野源流補充紀要，歡迎下方新增。</div>'
+              : '<div style="padding:9px 11px;font-size:12.5px;color:var(--basalt-500);background:var(--sand-50);border-radius:var(--radius-sm);">尚無田野源流補充紀要。</div>'
           }
         </div>
 
@@ -1320,8 +1541,12 @@
         </div>
 
         <div class="detail-action-stack">
-          <button type="button" id="btn_detail_add_variant" class="btn btn-dark btn-block">＋ 新增地名變體／地方俗稱</button>
-          <button type="button" id="btn_detail_add_note" class="btn btn-secondary btn-block">＋ 新增地名源流與田野備註</button>
+          ${
+            isDraftPlace
+              ? `<button type="button" id="btn_edit_draft_place_bottom" class="btn btn-dark btn-block">修改本次新增點位（名稱、別名、座標、分類與說明）</button>`
+              : `<button type="button" id="btn_detail_add_variant" class="btn btn-dark btn-block">＋ 新增地名變體／地方俗稱</button>
+                 <button type="button" id="btn_detail_add_note" class="btn btn-secondary btn-block">＋ 新增地名源流與田野備註</button>`
+          }
         </div>
       `;
 
@@ -1335,14 +1560,50 @@
         }
       });
 
-      $('#btn_detail_add_variant').addEventListener('click', () => {
-        requireIdentity(() => {
+      if (isDraftPlace) {
+        if ($('#btn_edit_draft_place')) {
+          $('#btn_edit_draft_place').addEventListener('click', () => openEditPlaceSub(p.draftSubId, '#np_name'));
+        }
+        if ($('#btn_edit_draft_place_bottom')) {
+          $('#btn_edit_draft_place_bottom').addEventListener('click', () => openEditPlaceSub(p.draftSubId, '#np_name'));
+        }
+        if ($('#btn_draft_edit_alias')) {
+          $('#btn_draft_edit_alias').addEventListener('click', () => openEditPlaceSub(p.draftSubId, '#np_alias'));
+        }
+        if ($('#btn_draft_edit_intro')) {
+          $('#btn_draft_edit_intro').addEventListener('click', () => openEditPlaceSub(p.draftSubId, '#np_intro'));
+        }
+      }
+
+      if ($('#btn_detail_add_variant')) {
+        $('#btn_detail_add_variant').addEventListener('click', () => {
+          requireIdentity(() => {
+            state.editingSubId = null;
+            state.detailSubView = 'add_variant';
+            renderPanel();
+          });
+        });
+      }
+      if ($('#btn_detail_add_note')) {
+        $('#btn_detail_add_note').addEventListener('click', () => {
+          requireIdentity(() => {
+            state.editingSubId = null;
+            state.detailSubView = 'add_note';
+            renderPanel();
+          });
+        });
+      }
+
+      $$('[data-edit-alias-sub]', body).forEach((b) => {
+        b.addEventListener('click', () => {
+          state.editingSubId = b.dataset.editAliasSub;
           state.detailSubView = 'add_variant';
           renderPanel();
         });
       });
-      $('#btn_detail_add_note').addEventListener('click', () => {
-        requireIdentity(() => {
+      $$('[data-edit-note-sub]', body).forEach((b) => {
+        b.addEventListener('click', () => {
+          state.editingSubId = b.dataset.editNoteSub;
           state.detailSubView = 'add_note';
           renderPanel();
         });
@@ -1356,6 +1617,35 @@
             const targetId = btn.dataset.voteId;
             const targetName = btn.dataset.voteName;
             const level = btn.dataset.voteLvl;
+
+            if (isDraftPlace) {
+              if (myMainVote === level) {
+                showToast(`您已於本輪填答過「${targetName}」`, 'success');
+                return;
+              }
+              const updated = await ProdStore.updateSubmissionData(
+                p.draftSubId,
+                { cognition: level, usage: level === 'passive' ? 'passive' : 'active' },
+                getHpValue()
+              );
+              if (!updated) {
+                showToast(ProdStore.lastError || '更新此名稱認知度未能成功同步，請稍後重試。', 'warn');
+                return;
+              }
+              p.knowledge = {
+                active: level === 'active' ? 1 : 0,
+                passive: level === 'passive' ? 1 : 0,
+                unknown: level === 'unknown' ? 1 : 0
+              };
+              p.endorsements = level === 'unknown' ? 0 : 1;
+              state.mySessionSubsMap.set(p.draftSubId, updated);
+              state.sessionCheckedOut = false;
+              updateSessionSubmitBar();
+              showToast(`已將「${targetName}」認知度更新為：${COGNITION_LEVELS.find((x) => x.key === level)?.shortLabel || level}`, 'success');
+              renderPanel();
+              return;
+            }
+
             const vKey = `${p.id}:${targetType === 'main' ? 'main' : `al:${targetId}`}`;
             const existing = state.myCognitionVotes[vKey];
 
@@ -1371,7 +1661,7 @@
                 getHpValue()
               );
               if (!updated) {
-                showToast('更新此名稱認知度未能成功同步，請稍後重試。', 'warn');
+                showToast(ProdStore.lastError || '更新此名稱認知度未能成功同步，請稍後重試。', 'warn');
                 return;
               }
               state.myCognitionVotes[vKey] = { subId: existing.subId, level };
@@ -1835,13 +2125,21 @@
               desc = `填答名稱認知度「${esc(s.data.targetName || '')}」→ <strong>${esc(lvl)}</strong>`;
             }
             const canJump = Boolean(s.placeId && findDisplayPlace(s.placeId));
+            const canEdit = s.status === 'pending' && ['place', 'alias', 'note'].includes(s.type);
             return `
               <div class="finish-change-row">
                 <div class="finish-change-main">
                   <span class="finish-change-idx">#${idx + 1}</span>
                   <div class="finish-change-body">${desc}</div>
                 </div>
-                ${canJump ? `<button type="button" class="btn btn-secondary btn-sm finish-change-jump" data-jump-pid="${esc(s.placeId)}">前往檢視</button>` : ''}
+                ${
+                  canEdit || canJump
+                    ? `<div style="display:flex;gap:5px;flex-shrink:0;">
+                        ${canEdit ? `<button type="button" class="btn btn-secondary btn-sm finish-change-edit" data-edit-sub="${esc(s.id)}">修改</button>` : ''}
+                        ${canJump ? `<button type="button" class="btn btn-secondary btn-sm finish-change-jump" data-jump-pid="${esc(s.placeId)}">前往檢視</button>` : ''}
+                      </div>`
+                    : ''
+                }
               </div>
             `;
           })
@@ -1877,7 +2175,7 @@
 
       <div class="finish-changes-box">
         <div class="finish-changes-head">
-          <span>本次變更與填答明細（點擊可返回地圖定位複檢）</span>
+          <span>本次變更與填答明細（點擊可返回地圖複檢或修改）</span>
         </div>
         <div class="finish-changes-list">${changesHtml}</div>
       </div>
@@ -1962,6 +2260,28 @@
       b.addEventListener('click', () => {
         modal.classList.remove('open');
         selectPlace(b.dataset.jumpPid, true);
+      });
+    });
+
+    $$('[data-edit-sub]', bodyEl).forEach((b) => {
+      b.addEventListener('click', () => {
+        const sid = b.dataset.editSub;
+        const sub = state.mySessionSubsMap.get(sid) || ProdStore.subs.find((x) => x.id === sid);
+        if (!sub) return;
+        modal.classList.remove('open');
+        if (sub.type === 'place') {
+          openEditPlaceSub(sid);
+        } else if (sub.placeId) {
+          state.selectedPlaceId = sub.placeId;
+          state.editingPlaceSubId = null;
+          state.editingSubId = sid;
+          state.detailSubView = sub.type === 'note' ? 'add_note' : 'add_variant';
+          state.panelView = 'detail';
+          clearPlacingMarker();
+          setMobileTab('list');
+          renderPanel();
+          refreshMapLayers();
+        }
       });
     });
 

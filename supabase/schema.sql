@@ -264,7 +264,7 @@ CREATE OR REPLACE FUNCTION public.submit_vgi_entry(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, extensions
 AS $$
 DECLARE
   v_now TEXT := public.vgi_utc8_now();
@@ -278,6 +278,10 @@ DECLARE
   v_existing public.vgi_submissions%ROWTYPE;
   v_new_data JSONB;
   v_lv TEXT;
+  v_name TEXT;
+  v_note TEXT;
+  v_usage TEXT;
+  v_desc TEXT;
 BEGIN
   IF LENGTH(TRIM(COALESCE(p_honeypot, ''))) > 0 THEN
     RAISE EXCEPTION 'Invalid submission';
@@ -297,20 +301,87 @@ BEGIN
     END IF;
     PERFORM public.vgi_check_rate_limit('edit:' || v_existing.session_id, 60, 600);
 
-    v_lv := COALESCE(NULLIF(p_data->>'level', ''), NULLIF(p_data->>'cognition', ''), v_existing.data_json->>'level');
-    IF v_existing.type = 'cognition' AND v_lv NOT IN ('active', 'passive', 'unknown') THEN
-      RAISE EXCEPTION 'Invalid cognition level';
+    IF v_existing.type = 'cognition' THEN
+      v_lv := COALESCE(NULLIF(p_data->>'level', ''), NULLIF(p_data->>'cognition', ''), v_existing.data_json->>'level');
+      IF v_lv NOT IN ('active', 'passive', 'unknown') THEN
+        RAISE EXCEPTION 'Invalid cognition level';
+      END IF;
+      v_new_data := v_existing.data_json || jsonb_build_object(
+        'level', v_lv,
+        'cognition', v_lv,
+        'note', LEFT(COALESCE(p_data->>'note', v_existing.data_json->>'note', ''), 500)
+      );
+    ELSIF v_existing.type = 'alias' THEN
+      v_name := LEFT(TRIM(COALESCE(p_data->>'name', p_data->>'aliasName', v_existing.data_json->>'name', '')), 80);
+      IF LENGTH(v_name) = 0 THEN
+        RAISE EXCEPTION 'Missing alias name';
+      END IF;
+      v_usage := COALESCE(NULLIF(p_data->>'usage', ''), v_existing.data_json->>'usage', 'active');
+      IF v_usage NOT IN ('active', 'passive') THEN
+        v_usage := 'active';
+      END IF;
+      v_new_data := v_existing.data_json || jsonb_build_object(
+        'name', v_name,
+        'aliasName', v_name,
+        'kind', LEFT(TRIM(COALESCE(p_data->>'kind', v_existing.data_json->>'kind', '地方俗稱')), 24),
+        'usage', v_usage,
+        'cognition', COALESCE(NULLIF(p_data->>'cognition', ''), v_usage),
+        'note', LEFT(COALESCE(p_data->>'note', v_existing.data_json->>'note', ''), 400)
+      );
+    ELSIF v_existing.type = 'note' THEN
+      v_note := LEFT(TRIM(COALESCE(p_data->>'note', v_existing.data_json->>'note', '')), 1000);
+      IF LENGTH(v_note) = 0 THEN
+        RAISE EXCEPTION 'Missing note content';
+      END IF;
+      v_new_data := v_existing.data_json || jsonb_build_object(
+        'kind', '田野備註',
+        'note', v_note
+      );
+    ELSIF v_existing.type = 'place' THEN
+      v_name := LEFT(TRIM(COALESCE(p_data->>'name', p_data->>'mainName', v_existing.data_json->>'name', '')), 100);
+      IF LENGTH(v_name) = 0 THEN
+        RAISE EXCEPTION 'Missing place name';
+      END IF;
+      v_lat := NULLIF(TRIM(COALESCE(p_data->>'lat', v_existing.data_json->>'lat', '')), '')::DOUBLE PRECISION;
+      v_lon := NULLIF(TRIM(COALESCE(p_data->>'lon', v_existing.data_json->>'lon', '')), '')::DOUBLE PRECISION;
+      IF v_lat IS NULL OR v_lon IS NULL OR v_lat < 23.05 OR v_lat > 23.95 OR v_lon < 119.15 OR v_lon > 119.90 THEN
+        RAISE EXCEPTION 'Coordinates outside Penghu research bounds';
+      END IF;
+      v_usage := COALESCE(NULLIF(p_data->>'usage', ''), v_existing.data_json->>'usage', 'active');
+      IF v_usage NOT IN ('active', 'passive') THEN
+        v_usage := 'active';
+      END IF;
+      v_lv := COALESCE(NULLIF(p_data->>'cognition', ''), v_existing.data_json->>'cognition', v_usage);
+      IF v_lv NOT IN ('active', 'passive', 'unknown') THEN
+        v_lv := v_usage;
+      END IF;
+      v_desc := LEFT(COALESCE(p_data->>'desc', p_data->>'intro', v_existing.data_json->>'desc', ''), 1200);
+      v_new_data := v_existing.data_json || jsonb_build_object(
+        'name', v_name,
+        'mainName', LEFT(TRIM(COALESCE(p_data->>'mainName', v_existing.data_json->>'mainName', v_name)), 100),
+        'parenAliases', COALESCE(p_data->'parenAliases', v_existing.data_json->'parenAliases', '[]'::jsonb),
+        'extraAliases', COALESCE(p_data->'extraAliases', v_existing.data_json->'extraAliases', '[]'::jsonb),
+        'aliases', COALESCE(p_data->'aliases', v_existing.data_json->'aliases', '[]'::jsonb),
+        'township', LEFT(TRIM(COALESCE(p_data->>'township', v_existing.data_json->>'township', '馬公市')), 32),
+        'category', LEFT(TRIM(COALESCE(p_data->>'category', v_existing.data_json->>'category', '其他地景或地標')), 40),
+        'system', LEFT(TRIM(COALESCE(p_data->>'system', v_existing.data_json->>'system', '群眾外包新增點位')), 40),
+        'lat', ROUND(v_lat::numeric, 6),
+        'lon', ROUND(v_lon::numeric, 6),
+        'desc', v_desc,
+        'intro', v_desc,
+        'usage', v_usage,
+        'cognition', v_lv
+      );
+    ELSE
+      RAISE EXCEPTION 'Unsupported edit type';
     END IF;
-    v_new_data := v_existing.data_json || jsonb_build_object(
-      'level', v_lv,
-      'note', LEFT(COALESCE(p_data->>'note', v_existing.data_json->>'note', ''), 500)
-    );
+
     UPDATE public.vgi_submissions
     SET data_json = v_new_data, final_confirmed = FALSE,
         admin_remark = '未點選完成送出（前台填答已進入後台待審核佇列）', updated_at = v_now
     WHERE id = v_existing.id;
 
-    RETURN jsonb_build_object('ok', true, 'id', v_existing.id, 'updatedAt', v_now);
+    RETURN jsonb_build_object('ok', true, 'id', v_existing.id, 'data', v_new_data, 'updatedAt', v_now);
   END IF;
 
   IF v_sid !~ '^[a-zA-Z0-9_-]{8,80}$' THEN
