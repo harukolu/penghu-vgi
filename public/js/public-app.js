@@ -236,13 +236,13 @@
       if ($('#btn_quick_logout')) {
         $('#btn_quick_logout').addEventListener('click', async () => {
           await ProdStore.logoutUser();
-          const cachedAnon = ProdStore.loadAnonSurveyCache();
-          sessionProfile = cachedAnon && cachedAnon.role ? cachedAnon : null;
-          sessionConfirmed = Boolean(sessionProfile);
-          anonModeChosen = Boolean(sessionConfirmed);
+          sessionProfile = null;
+          sessionConfirmed = false;
+          anonModeChosen = false;
           state.localDraftPlaces = [];
           state.mySessionSubsMap.clear();
           state.mySessionSubIds = [];
+          state.mySessionPlaceIds.clear();
           state.myCognitionVotes = {};
           updateAccountBar();
           updateIdentityBar();
@@ -334,18 +334,21 @@
   }
 
   async function syncAfterUserLogin(pendingCallback) {
-    if (ProdStore.userProfile && !ProdStore.userProfile.surveyCompleted) {
-      const existing = (sessionProfile && sessionProfile.role ? sessionProfile : null) || ProdStore.loadAnonSurveyCache();
-      if (existing && existing.role) {
-        await ProdStore.saveMyProfile({ surveyProfile: existing });
-      }
-    }
+    anonModeChosen = false;
+    state.localDraftPlaces = [];
+    state.mySessionSubsMap.clear();
+    state.mySessionSubIds = [];
+    state.mySessionPlaceIds.clear();
+    state.myCognitionVotes = {};
     await ProdStore.claimSessionSubmissions(clientSessionId);
     await ProdStore.loadMyAccount();
     const up = ProdStore.userProfile;
     if (up && up.surveyCompleted && up.surveyProfile && up.surveyProfile.role) {
       sessionProfile = up.surveyProfile;
       sessionConfirmed = true;
+    } else {
+      sessionProfile = null;
+      sessionConfirmed = false;
     }
     hydrateAccountSubmissions();
     updateAccountBar();
@@ -2570,13 +2573,6 @@
               if (errEl) errEl.textContent = (res && res.error) || '註冊失敗。';
               return;
             }
-            if (res.needsEmailConfirm) {
-              showToast(res.message || '註冊成功，請至信箱點擊啟用信件後登入。', 'success');
-              tab = 'login';
-              renderAcc();
-              if (errEl) errEl.textContent = res.message || '';
-              return;
-            }
             const nextFn = pendingActionAfterIdentity;
             pendingActionAfterIdentity = null;
             await syncAfterUserLogin(nextFn);
@@ -2619,13 +2615,13 @@
       if ($('#btn_acc_logout')) {
         $('#btn_acc_logout').addEventListener('click', async () => {
           await ProdStore.logoutUser();
-          const cachedAnon = ProdStore.loadAnonSurveyCache();
-          sessionProfile = cachedAnon && cachedAnon.role ? cachedAnon : null;
-          sessionConfirmed = Boolean(sessionProfile);
-          anonModeChosen = Boolean(sessionConfirmed);
+          sessionProfile = null;
+          sessionConfirmed = false;
+          anonModeChosen = false;
           state.localDraftPlaces = [];
           state.mySessionSubsMap.clear();
           state.mySessionSubIds = [];
+          state.mySessionPlaceIds.clear();
           state.myCognitionVotes = {};
           updateAccountBar();
           updateIdentityBar();
@@ -3419,18 +3415,15 @@
     await ProdStore.init({ role: 'public' });
 
     if (ProdStore.isUserAuthenticated()) {
+      anonModeChosen = false;
       await ProdStore.loadMyAccount();
-      let up = ProdStore.userProfile;
-      if (!(up && up.surveyCompleted && up.surveyProfile && up.surveyProfile.role) && ProdStore._justLoggedInViaAuth) {
-        const cachedAnon = ProdStore.loadAnonSurveyCache();
-        if (cachedAnon && cachedAnon.role) {
-          await ProdStore.saveMyProfile({ surveyProfile: cachedAnon });
-          up = ProdStore.userProfile;
-        }
-      }
+      const up = ProdStore.userProfile;
       if (up && up.surveyCompleted && up.surveyProfile && up.surveyProfile.role) {
         sessionProfile = up.surveyProfile;
         sessionConfirmed = true;
+      } else {
+        sessionProfile = null;
+        sessionConfirmed = false;
       }
       hydrateAccountSubmissions();
     } else {

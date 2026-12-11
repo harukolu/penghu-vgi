@@ -2339,8 +2339,14 @@
     },
 
     _persistUserSession(token, refreshToken, expiresAtEpochSec, userObj) {
+      const isSameUser = Boolean(
+        userObj &&
+        this.userProfile &&
+        this.userProfile.id &&
+        (!userObj.id || this.userProfile.id === userObj.id)
+      );
       this.userToken = String(token || '');
-      this.userRefreshToken = String(refreshToken || this.userRefreshToken || '');
+      this.userRefreshToken = String(refreshToken || (isSameUser ? this.userRefreshToken : '') || '');
       this.userExpiresAt = Number(expiresAtEpochSec) || Math.floor(Date.now() / 1000) + 3600;
       if (userObj) {
         this.userProfile = Object.assign(
@@ -2352,7 +2358,7 @@
             surveyProfile: {},
             surveyCompleted: false
           },
-          this.userProfile || {},
+          isSameUser ? this.userProfile : {},
           userObj
         );
       }
@@ -2593,13 +2599,24 @@
           const expAt = j.expires_at || (j.session && j.session.expires_at) || (Math.floor(Date.now() / 1000) + 3600);
           const usr = j.user || (j.session && j.session.user) || {};
           if (!tok) {
-            return { ok: true, needsEmailConfirm: true, message: '註冊成功！請至信箱點擊驗證連結完成啟用後再登入。' };
+            const loginRes = await this.loginWithEmail(mail, pwd);
+            if (loginRes && loginRes.ok) {
+              if (name) await this.saveMyProfile({ displayName: name });
+              await this.loadMyAccount();
+              return { ok: true, user: this.userProfile };
+            }
+            return {
+              ok: false,
+              error: '帳號已建立，但 Supabase 尚未關閉「Confirm email（信箱驗證）」，無法自動登入；請至 Supabase 後台關閉 Confirm email 後再試。'
+            };
           }
           this._persistUserSession(tok, ref, expAt, {
             id: usr.id || '',
             email: usr.email || mail,
             provider: 'email',
-            displayName: name
+            displayName: name,
+            surveyProfile: {},
+            surveyCompleted: false
           });
           if (name) await this.saveMyProfile({ displayName: name });
           await this.loadMyAccount();
@@ -2652,7 +2669,7 @@
             const raw = String(j.error_description || j.msg || j.message || j.error || '');
             let msg = raw || '信箱或密碼錯誤。';
             if (/invalid login credentials/i.test(raw)) msg = '電子信箱或密碼錯誤。';
-            else if (/email not confirmed/i.test(raw)) msg = '信箱尚未完成驗證，請至信箱點擊啟用信件。';
+            else if (/email not confirmed/i.test(raw)) msg = '此帳號尚未完成 Supabase 信箱確認，請至 Supabase 後台關閉 Confirm email 或手動確認該帳號。';
             return { ok: false, error: msg };
           }
           const usr = j.user || {};
